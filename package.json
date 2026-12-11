@@ -1,0 +1,44 @@
+{
+  "name": "airoom",
+  "productName": "AIroom",
+  "version": "1.0.0",
+  "description": "클로드·코덱스(ChatGPT)·제미나이가 함께 일하는 나만의 AI 작업실 — 하나가 만들고, 다른 하나가 검토합니다.",
+  "main": "src/main.js",
+  "author": "dlalsrl",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/providers.js && node --check src/workflow.js && node --check src/store.js && node --check src/renderer/app.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@google/genai": "^3.9.0",
+    "openai": "^7.72.0"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.dlalsrl.airoom",
+    "productName": "AIroom",
+    "copyright": "© dlalsrl",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["src/**/*", "build/icon.png", "package.json"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.png",
+      "artifactName": "AIroom-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AIroom"
+    }
+  }
+}

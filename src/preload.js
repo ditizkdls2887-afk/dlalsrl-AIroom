@@ -1,0 +1,16 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('airoom', {
+  info: () => ipcRenderer.invoke('app:info'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (s) => ipcRenderer.invoke('settings:save', s),
+  setKey: (agentId, key) => ipcRenderer.invoke('key:set', agentId, key),
+  keyStatus: () => ipcRenderer.invoke('key:status'),
+  pickFolder: () => ipcRenderer.invoke('folder:pick'),
+  openFolder: (p) => ipcRenderer.invoke('folder:open', p),
+  listJobs: () => ipcRenderer.invoke('jobs:list'),
+  deleteJob: (id) => ipcRenderer.invoke('jobs:delete', id),
+  start: (job) => ipcRenderer.invoke('job:start', job),
+  stop: () => ipcRenderer.invoke('job:stop'),
+  onEvent: (fn) => ipcRenderer.on('job:event', (_e, ev) => fn(ev)),
+});
