@@ -40,12 +40,25 @@ jobs:
           npm version "$VERSION" --no-git-tag-version --allow-same-version
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: 설치 파일 만들기
+        run: npx electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
       # 설치 파일과 업데이트 정보(latest.yml)만 공개 저장소 릴리스로 올립니다. 코드는 올리지 않습니다.
-      - name: 설치 파일 만들고 공개 저장소에 올리기
-        run: npx electron-builder --win nsis --x64 --publish always
+      - name: 공개 저장소에 올리기
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          ls -la dist
+          gh release create "v$V" \
+            dist/AIroom-Setup.exe dist/AIroom-Setup.exe.blockmap dist/latest.yml \
+            --repo ditizkdls2887-afk/dlalsrl-AIroom-releases \
+            --target main --latest \
+            --title "AIroom v$V" \
+            --notes "윈도우용 AIroom v$V 설치 파일입니다. 아래 AIroom-Setup.exe 를 받아 실행하세요. 이미 설치했다면 앱이 알아서 업데이트합니다."
 
       - name: 실행 기록에 첨부
         uses: actions/upload-artifact@v4
