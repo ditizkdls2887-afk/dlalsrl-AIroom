@@ -1,0 +1,55 @@
+{
+  "name": "airoom",
+  "productName": "AIroom",
+  "version": "0.1.0",
+  "description": "클로드·코덱스·제미나이가 한 팀으로 일하는 데스크톱 앱: 하나가 만들고 다른 하나가 검토합니다.",
+  "main": "main.js",
+  "author": "dlalsrl",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/orchestrator.test.js",
+    "dist:win": "electron-builder --win nsis --publish never"
+  },
+  "build": {
+    "appId": "com.dlalsrl.airoom",
+    "productName": "AIroom",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AIroom",
+      "artifactName": "AIroom-Setup.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

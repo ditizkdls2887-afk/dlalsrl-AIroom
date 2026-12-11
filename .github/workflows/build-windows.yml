@@ -1,0 +1,56 @@
+name: 윈도우 설치 파일 만들기
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['README.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 의존성 설치
+        run: npm ci
+
+      - name: 동작 시험 (가짜 AI로 팀 흐름 확인)
+        shell: bash
+        run: npm test
+
+      - name: 설치 파일(.exe) 만들기
+        run: npx electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: 실행 기록에 첨부
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIroom-Setup
+          path: dist/AIroom-Setup.exe
+          if-no-files-found: error
+
+      - name: 릴리스에 올리기 (최신 다운로드 링크)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: AIroom 빌드 ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: dist/AIroom-Setup.exe
+          body: |
+            윈도우용 AIroom 설치 파일입니다. 아래 **AIroom-Setup.exe** 를 받아 실행하세요.
+            커밋: ${{ github.sha }}

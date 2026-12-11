@@ -1,0 +1,759 @@
+/* global icon, renderMarkdown, escapeHtml */
+// window.api 는 preload 가 넣어 줍니다 (전역 이름 api)
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => escapeHtml(s == null ? '' : s);
+
+const ROLES = [
+  { key: 'lead', label: '팀장', icon: 'flag' },
+  { key: 'design', label: '설계', icon: 'layout' },
+  { key: 'build', label: '만들기', icon: 'hammer' },
+  { key: 'review', label: '검토', icon: 'search' },
+];
+const ROLE_LABEL = { lead: '팀장', design: '설계', build: '만들기', review: '검토', solo: '1:1', system: '알림' };
+const ROLE_ICON = { lead: 'flag', design: 'layout', build: 'hammer', review: 'search', solo: 'chat', system: 'shield' };
+const EFFORTS = [['low', '낮음'], ['medium', '중간'], ['high', '높음']];
+
+const S = {
+  rooms: [],
+  settings: {},
+  providers: {},
+  info: {},
+  running: new Set(),
+  activity: {},
+  currentId: null,
+  view: 'chat',
+  sideCollapsed: false,
+  panelCollapsed: false,
+  aiOpen: true,
+  officeOpen: true,
+  rolesOpen: true,
+  editingTitle: false,
+  confirm: null, // { roomId, kind }
+  liveLine: {},
+  version: '',
+};
+
+const pName = (id) => (S.info[id] && S.info[id].label) || id || '';
+const cur = () => S.rooms.find((r) => r.id === S.currentId);
+const installed = (id) => S.providers[id] && S.providers[id].installed;
+
+function toast(msg, ms = 3200) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = S.settings.theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.style.setProperty('--fs', (S.settings.fontSize || 15) + 'px');
+}
+
+/* ---------------- sidebar ---------------- */
+function renderSidebar() {
+  const el = $('#sidebar');
+  el.classList.toggle('collapsed', S.sideCollapsed);
+  const rooms = S.rooms
+    .map((r) => {
+      const last = [...r.messages].reverse().find((m) => m.text && m.role !== 'user') || r.messages[r.messages.length - 1];
+      const prev = last ? last.text.replace(/\s+/g, ' ').slice(0, 60) : r.mode === 'solo' ? `${pName(r.soloProvider)}와 1:1` : '새 팀 방';
+      return `<div class="room-item ${r.id === S.currentId ? 'on' : ''}" data-act="open-room" data-id="${r.id}">
+        <div class="rname">${esc(r.name)} ${S.running.has(r.id) ? '<span class="running-dot"></span>' : ''}</div>
+        <div class="rprev">${esc(prev)}</div></div>`;
+    })
+    .join('');
+  const ai = Object.keys(S.info)
+    .map((id) => {
+      const p = S.providers[id];
+      const st = !p ? '찾는 중…' : p.installed ? `<span class="ok-text">연결됨</span> ${esc(p.version)}` : '설치 안 됨';
+      return `<div class="ai-row"><div class="t"><span class="dot ${id}"></span>${pName(id)}</div><div class="s">${st}</div></div>`;
+    })
+    .join('');
+  el.innerHTML = `
+    <div class="side-head">
+      <button class="iconbtn" data-act="toggle-side" title="사이드바">${icon('sidebar', 20)}</button>
+      <div class="brand hide-collapsed">AIroom</div>
+      <button class="iconbtn hide-collapsed" data-act="settings" title="설정">${icon('gear', 20)}</button>
+      <button class="iconbtn hide-collapsed" data-act="help" title="도움말">${icon('help', 20)}</button>
+    </div>
+    <div class="version hide-collapsed">v${esc(S.version)} <button class="iconbtn" style="width:24px;height:24px" data-act="detect" title="AI 다시 찾기">${icon('refresh', 15)}</button></div>
+    <div class="side-new hide-collapsed"><button class="btn block" data-act="new-room">${icon('plus', 16)} 새 방</button></div>
+    <div class="rooms hide-collapsed">${rooms}</div>
+    <div class="side-divider hide-collapsed"><button data-act="toggle-ai">${icon(S.aiOpen ? 'chevDown' : 'chevUp', 16)}</button></div>
+    ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></div>${ai}</div>` : ''}
+  `;
+}
+
+/* ---------------- main ---------------- */
+function renderMain() {
+  const el = $('#main');
+  const room = cur();
+  if (!room) {
+    el.innerHTML = `<div class="empty">방이 없습니다.<br><button class="btn dark" data-act="new-room">${icon('plus', 16)} 새 방</button></div>`;
+    return;
+  }
+  const running = S.running.has(room.id);
+  const title = S.editingTitle
+    ? `<input class="title-input" id="title-input" value="${esc(room.name)}">`
+    : `<h1>${esc(room.name)}</h1>`;
+  el.innerHTML = `
+    <div class="main-head">
+      ${title}
+      <button class="iconbtn boxed" data-act="${S.editingTitle ? 'save-title' : 'edit-title'}" title="이름 바꾸기">${icon('pencil', 17)}</button>
+      <div class="spacer"></div>
+      ${room.sample ? '' : `<div class="seg">
+        <button class="${S.view === 'chat' ? 'on' : ''}" data-act="view" data-v="chat">${icon('chat', 16)} 대화</button>
+        <button class="${S.view === 'log' ? 'on' : ''}" data-act="view" data-v="log">${icon('terminal', 16)} 터미널</button>
+        <button class="${S.view === 'split' ? 'on' : ''}" data-act="view" data-v="split">${icon('split', 16)} 분할</button>
+      </div>
+      <button class="btn" data-act="open-folder">${icon('folder', 16)} 폴더</button>`}
+      <button class="btn" data-act="delete-room">${icon('trash', 16)} 삭제</button>
+    </div>
+    <div class="content ${S.view === 'split' && !room.sample ? 'split' : ''}">
+      ${S.view !== 'log' || room.sample ? '<div class="messages" id="messages"></div>' : ''}
+      ${(S.view === 'log' || S.view === 'split') && !room.sample ? '<div class="logview" id="logview"></div>' : ''}
+    </div>
+    ${room.sample
+      ? `<div class="composer-wrap"><button class="btn dark" data-act="new-room" style="height:48px;padding:0 20px">${icon('plus', 18)} 새 방</button></div>`
+      : `<div class="composer-wrap"><div class="composer">
+          <textarea id="input" rows="2" placeholder="메시지"></textarea>
+          <div class="composer-row">
+            <div class="hint" id="hint"></div>
+            <button class="sendbtn ${running ? 'stop' : ''}" id="sendbtn" data-act="${running ? 'stop' : 'send'}" title="${running ? '중지' : '보내기 (Enter)'}">${icon(running ? 'stop' : 'send', 20)}</button>
+          </div></div></div>`}
+  `;
+  if (S.editingTitle) {
+    const ti = $('#title-input');
+    ti.focus();
+    ti.select();
+    ti.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') saveTitle();
+      if (e.key === 'Escape') { S.editingTitle = false; renderMain(); }
+    });
+  }
+  const input = $('#input');
+  if (input) {
+    input.value = S.drafts?.[room.id] || '';
+    input.addEventListener('input', () => {
+      S.drafts = S.drafts || {};
+      S.drafts[room.id] = input.value;
+      input.style.height = 'auto';
+      input.style.height = Math.min(220, input.scrollHeight) + 'px';
+      updateComposer();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+  }
+  renderMessages();
+  renderLogs();
+  updateComposer();
+}
+
+function updateComposer() {
+  const room = cur();
+  const btn = $('#sendbtn');
+  if (!room || !btn) return;
+  const running = S.running.has(room.id);
+  btn.classList.toggle('stop', running);
+  btn.dataset.act = running ? 'stop' : 'send';
+  btn.innerHTML = icon(running ? 'stop' : 'send', 20);
+  btn.disabled = !running && !($('#input').value || '').trim();
+  const hint = $('#hint');
+  if (running) hint.textContent = '일하는 중입니다. 사각형 버튼으로 멈출 수 있습니다.';
+  else if (room.mode === 'solo') hint.textContent = `${pName(room.soloProvider)}와 1:1 · Enter 보내기, Shift+Enter 줄바꿈`;
+  else hint.textContent = `만들기 ${pName(room.roles.build.provider)} · 검토 ${pName(room.roles.review.provider)} · Enter 보내기`;
+}
+
+function renderMessages() {
+  const box = $('#messages');
+  const room = cur();
+  if (!box || !room) return;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (!room.messages.length) {
+    box.innerHTML = `<div class="empty">${room.mode === 'solo'
+      ? `${pName(room.soloProvider)}에게 하고 싶은 말을 적어 보세요.`
+      : '할 일을 메신저처럼 적어 보세요.<br>팀장이 만들기와 검토를 나눠 맡깁니다.'}<br><span style="font-size:13px">AI가 만든 파일은 이 방의 폴더에 남습니다.</span></div>`;
+    return;
+  }
+  box.innerHTML = room.messages
+    .map((m) => {
+      if (m.role === 'user') return `<div class="msg user"><div class="bubble">${renderMarkdown(m.text)}</div></div>`;
+      const body = m.pending
+        ? `<span class="typing"><i></i><i></i><i></i></span>`
+        : renderMarkdown(m.text);
+      const live = m.pending && S.liveLine[room.id] ? `<div class="live">${esc(S.liveLine[room.id])}</div>` : '';
+      const who = m.role === 'system' ? '<b>AIroom</b>' : `<span class="dot ${m.provider}"></span><b>${pName(m.provider)}</b>`;
+      return `<div class="msg">
+        <div class="msg-meta">${who}<span class="role">${icon(ROLE_ICON[m.role] || 'chat', 15)} ${ROLE_LABEL[m.role] || ''}</span></div>
+        <div class="bubble ${m.error ? 'error' : ''}">${body}</div>${live}</div>`;
+    })
+    .join('');
+  if (atBottom || S.forceScroll) box.scrollTop = box.scrollHeight;
+  S.forceScroll = false;
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  return d.toTimeString().slice(0, 8);
+}
+
+function renderLogs() {
+  const box = $('#logview');
+  const room = cur();
+  if (!box || !room) return;
+  const logs = room.logs || [];
+  box.innerHTML = logs.length
+    ? logs.map((l) => `<div class="logline"><span class="lt">${fmtTime(l.ts)}</span>${esc(l.line)}</div>`).join('')
+    : '<div class="empty">AI가 일하면 실행 기록이 여기에 보입니다.</div>';
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendLog(roomId, entry) {
+  const room = S.rooms.find((r) => r.id === roomId);
+  if (!room) return;
+  room.logs = room.logs || [];
+  room.logs.push(entry);
+  if (room.logs.length > 1500) room.logs.shift();
+  const line = entry.line.replace(/^\[[^\]]+\]\s*/, '');
+  if (!line.startsWith('$ ')) S.liveLine[roomId] = line;
+  if (roomId !== S.currentId) return;
+  const box = $('#logview');
+  if (box) {
+    if (box.querySelector('.empty')) box.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'logline';
+    div.innerHTML = `<span class="lt">${fmtTime(entry.ts)}</span>${esc(entry.line)}`;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.appendChild(div);
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+  const live = document.querySelector('.msg .live');
+  if (live) live.textContent = S.liveLine[roomId];
+  else if (document.querySelector('.typing')) renderMessages();
+}
+
+/* ---------------- right panel ---------------- */
+function officeSvg(room) {
+  const act = S.activity[room.id] || {};
+  const running = S.running.has(room.id);
+  const desks = room.mode === 'solo'
+    ? [{ key: 'solo', provider: room.soloProvider, x: 0, y: 0 }]
+    : ROLES.map((r, i) => ({ key: r.key, provider: room.roles[r.key].provider, off: r.key === 'design' && !room.roles.design.enabled, x: i % 2, y: Math.floor(i / 2) }));
+  const iso = (gx, gy) => [160 + (gx - gy) * 62, 108 + (gx + gy) * 31];
+  const colors = { claude: '#d9622f', codex: '#346eea', gemini: '#8250e6' };
+  const stateColor = { working: '#1e9e52', waiting: '#d99a16' };
+  const deskSvg = desks
+    .map((d) => {
+      const [cx, cy] = room.mode === 'solo' ? [160, 128] : iso(d.x, d.y);
+      const st = d.off ? 'off' : act[d.key] || (running ? 'waiting' : 'idle');
+      const c = colors[d.provider] || '#888';
+      const bob = st === 'working' ? '<animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0" dur=".8s" repeatCount="indefinite"/>' : '';
+      const roleIcon = { lead: 'M-4 5V-5h7l-1.5 2.5L3 0h-7', design: 'M-5-4h10v8h-10zM-5-1h10', build: 'M-5 5l6-6M0-4l3-2 3 3-2 3z', review: 'M-1-1m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0M2 2l3.5 3.5', solo: 'M-5-4h10v6h-6l-4 3z' }[d.key];
+      return `<g opacity="${d.off ? 0.35 : 1}">
+        <!-- desk -->
+        <path d="M${cx - 34} ${cy} l34 -17 l34 17 l-34 17z" fill="#e9dccb" stroke="#bfae96"/>
+        <path d="M${cx - 34} ${cy} v8 l34 17 v-8z" fill="#d4c3ab"/><path d="M${cx + 34} ${cy} v8 l-34 17 v-8z" fill="#c7b59c"/>
+        <path d="M${cx + 2} ${cy - 4} l18 -9 v-13 l-18 9z" fill="#3b3f46"/>
+        <!-- robot -->
+        <g>${bob}
+          <rect x="${cx - 20}" y="${cy - 30}" width="16" height="18" rx="5" fill="#fff" stroke="#9a9aa3"/>
+          <circle cx="${cx - 12}" cy="${cy - 38}" r="9" fill="#fff" stroke="#9a9aa3"/>
+          <rect x="${cx - 18}" y="${cy - 41}" width="12" height="6" rx="3" fill="${c}"/>
+          <circle cx="${cx - 12}" cy="${cy - 50}" r="2" fill="${c}"/>
+        </g>
+        <!-- bubble -->
+        <g transform="translate(${cx + 18} ${cy - 54})">
+          <rect x="-13" y="-11" width="34" height="22" rx="11" fill="#fff" stroke="#c9c9cf"/>
+          <path d="${roleIcon}" fill="none" stroke="#333" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(-1 0)"/>
+          <circle cx="12" cy="0" r="3.2" fill="${st === 'off' ? '#ccc' : stateColor[st] || '#bbb'}">${st === 'working' ? '<animate attributeName="opacity" values="1;.2;1" dur="1s" repeatCount="indefinite"/>' : ''}</circle>
+        </g>
+      </g>`;
+    })
+    .join('');
+  return `<svg viewBox="0 -25 320 225" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="오피스">
+    <path d="M20 112 L160 42 L160 -20 L20 50z" fill="#e8e0d4"/>
+    <path d="M160 42 L300 112 L300 50 L160 -20z" fill="#ddd3c4"/>
+    <path d="M50 72 L90 52 L90 32 L50 52z" fill="#9cc6d8" opacity=".75"/>
+    <path d="M210 47 L250 67 L250 42 L210 22z" fill="#9cc6d8" opacity=".75"/>
+    <path d="M20 112 L160 42 L300 112 L160 182z" fill="#d7b48a"/>
+    <path d="M20 112 L160 182 v8 L20 120z" fill="#b8936a"/><path d="M300 112 L160 182 v8 L300 120z" fill="#a8845c"/>
+    <path d="M90 112 L160 77 L230 112 L160 147z" fill="#7fa79a" opacity=".55"/>
+    <circle cx="268" cy="84" r="9" fill="#8fbf86"/><rect x="264" y="90" width="8" height="10" fill="#b07a52"/>
+    ${deskSvg}
+  </svg>`;
+}
+
+function renderPanel() {
+  const el = $('#panel');
+  el.classList.toggle('collapsed', S.panelCollapsed);
+  const room = cur();
+  if (S.panelCollapsed || !room) {
+    el.innerHTML = `<button class="iconbtn" data-act="toggle-panel" title="오피스 열기">${icon('panel', 20)}</button>`;
+    return;
+  }
+  const act = S.activity[room.id] || {};
+  const running = S.running.has(room.id);
+  const stateOf = (k) => (k === 'design' && !room.roles.design.enabled ? 'off' : act[k] || (running ? 'waiting' : 'idle'));
+  const roleRows = room.mode === 'solo'
+    ? `<div class="role-row"><div class="rt">${icon('chat', 20)} 1:1<span class="spacer"></span><span class="state ${running ? 'working' : ''}"></span></div>
+        <div class="rs"><span class="dot ${room.soloProvider}"></span><b>${pName(room.soloProvider)}</b> ${esc(room.soloModel || '기본 모델')}</div></div>`
+    : ROLES.map((r) => {
+        const cfg = room.roles[r.key];
+        const off = r.key === 'design' && !cfg.enabled;
+        const eff = S.info[cfg.provider] && S.info[cfg.provider].supportsEffort ? ` (${(EFFORTS.find((e) => e[0] === cfg.effort) || [, ''])[1]})` : '';
+        return `<div class="role-row ${off ? 'off' : ''}"><div class="rt">${icon(r.icon, 20)} ${r.label}<span class="spacer"></span><span class="state ${stateOf(r.key)}"></span></div>
+          <div class="rs">${off ? '쓰지 않음' : `<span class="dot ${cfg.provider}"></span><b>${pName(cfg.provider)}</b> ${esc(cfg.model || '기본 모델')}${eff}`}</div></div>`;
+      }).join('');
+
+  const confirm = S.confirm && S.confirm.roomId === room.id
+    ? `<div class="card"><h3>${icon('terminal', 18)} 명령 실행을 허용할까요?</h3>
+        <p>이 방의 만들기 담당이 승인 없이 이 컴퓨터에서 명령(설치, 실행, 삭제 등)을 실행할 수 있게 됩니다. 제한 없이 실행되므로 믿을 수 있는 일에만 켜세요.</p>
+        <div class="cmd">${esc(room.folder)}</div>
+        <button class="btn dark block" data-act="confirm-full">허용</button>
+        <div class="row"><button class="btn" data-act="confirm-cancel">나중에</button></div></div>`
+    : '';
+
+  el.innerHTML = `
+    <div class="sec-head" data-act="toggle-office">${icon(S.officeOpen ? 'chevUp' : 'chevDown', 18)} 오피스<span class="spacer"></span>
+      <button class="iconbtn" data-act="toggle-panel" title="닫기">${icon('panel', 20)}</button></div>
+    ${S.officeOpen ? `<div class="office">${officeSvg(room)}</div>` : ''}
+    <div class="sec-head"><span data-act="toggle-roles" style="display:flex;align-items:center;gap:6px">${icon(S.rolesOpen ? 'chevUp' : 'chevDown', 18)} 역할</span><span class="spacer"></span>
+      ${room.sample ? '' : `<button class="btn small" data-act="edit-roles">바꾸기</button>`}</div>
+    ${S.rolesOpen ? roleRows : ''}
+    ${confirm}
+    ${room.sample ? '' : `<div class="panel-sep"></div>
+    <div class="sec-head" style="font-size:16px">${icon('shield', 18)} 권한</div>
+    <div class="perm">
+      <label class="${room.permission !== 'full' ? 'on' : ''}" data-act="perm-edit"><input type="radio" ${room.permission !== 'full' ? 'checked' : ''}><div>폴더 안 파일만 수정<small>설계·검토·팀장은 읽기만 합니다. 명령 실행은 막힙니다.</small></div></label>
+      <label class="${room.permission === 'full' ? 'on' : ''}" data-act="perm-full"><input type="radio" ${room.permission === 'full' ? 'checked' : ''}><div>명령 실행까지 허용<small>설치·실행이 필요한 일. 승인 카드를 거칩니다.</small></div></label>
+    </div>
+    <div class="panel-sep"></div>
+    <div class="info-line">${icon('folder', 14)} ${esc(room.folder)}</div>`}
+  `;
+}
+
+function renderStatus() {
+  const n = S.confirm ? 1 : 0;
+  const runningCount = S.running.size;
+  $('#statusbar').innerHTML = `${n ? `<span><span class="warn-dot"></span>확인 대기 ${n}</span>` : ''}${runningCount ? `<span><span class="running-dot" style="display:inline-block;margin-right:6px"></span>일하는 방 ${runningCount}</span>` : ''}`;
+}
+
+function renderAll() {
+  renderSidebar();
+  renderMain();
+  renderPanel();
+  renderStatus();
+}
+
+/* ---------------- actions ---------------- */
+async function sendMessage() {
+  const room = cur();
+  const input = $('#input');
+  if (!room || !input || S.running.has(room.id)) return;
+  const text = input.value.trim();
+  if (!text) return;
+  const needed = room.mode === 'solo' ? [room.soloProvider] : ['lead', 'build', 'review', ...(room.roles.design.enabled ? ['design'] : [])].map((k) => room.roles[k].provider);
+  const missing = [...new Set(needed)].filter((p) => S.providers[p] && !S.providers[p].installed);
+  if (missing.length) {
+    toast(`${missing.map(pName).join(', ')}가 연결되지 않았습니다. 내 AI → 관리에서 설치하거나 역할을 바꾸세요.`, 5000);
+    return;
+  }
+  input.value = '';
+  S.drafts[room.id] = '';
+  input.style.height = 'auto';
+  S.forceScroll = true;
+  S.running.add(room.id);
+  updateComposer();
+  await api.send(room.id, text);
+}
+
+async function saveTitle() {
+  const room = cur();
+  const v = ($('#title-input').value || '').trim();
+  S.editingTitle = false;
+  if (room && v && v !== room.name) await api.updateRoom(room.id, { name: v });
+  renderMain();
+  renderSidebar();
+}
+
+function openModal(html, onMount) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay" data-act="overlay">${html}</div>`;
+  if (onMount) onMount(root.firstElementChild);
+}
+function closeModal() {
+  $('#modal-root').innerHTML = '';
+}
+
+function newRoomModal() {
+  const avail = Object.keys(S.info).filter(installed);
+  const solo0 = avail[0] || 'claude';
+  const st = { mode: 'team', solo: solo0, folder: '' };
+  const draw = (m) => {
+    m.innerHTML = `<div class="modal" data-stop>
+      <div class="modal-head"><h2>새 방</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <div class="field"><label>주제</label><input class="input" id="nr-name" placeholder="예: 가게 소개 페이지" value="${esc($('#nr-name')?.value || '')}"></div>
+      <div class="field"><label>방식</label><div class="choice">
+        <label class="${st.mode === 'team' ? 'on' : ''}" data-act="nr-mode" data-v="team">${icon('person', 17)} 팀 (만들기 + 다른 AI 검토)</label>
+        <label class="${st.mode === 'solo' ? 'on' : ''}" data-act="nr-mode" data-v="solo">${icon('chat', 17)} 1:1 (AI 하나와 대화)</label></div>
+        ${st.mode === 'team' ? `<small>${avail.length >= 2 ? '연결된 AI에 맞춰 역할을 추천합니다. 방을 만든 뒤 오른쪽 <b>역할 → 바꾸기</b>에서 바꿀 수 있습니다.' : 'AI가 하나뿐이면 같은 AI가 새 대화로 검토합니다. 다른 AI가 검토하게 하려면 내 AI에서 하나 더 연결하세요.'}</small>` : ''}
+      </div>
+      ${st.mode === 'solo' ? `<div class="field"><label>대화할 AI</label><div class="choice">${Object.keys(S.info).map((id) => `<label class="${st.solo === id ? 'on' : ''}" data-act="nr-solo" data-v="${id}"><span class="dot ${id}"></span>${pName(id)}${installed(id) ? '' : ' <span class="status-no">(미연결)</span>'}</label>`).join('')}</div></div>` : ''}
+      <div class="field"><label>폴더</label>
+        <div style="display:flex;gap:8px"><input class="input" id="nr-folder" readonly value="${esc(st.folder || '자동으로 만들기 (문서\\AIroom 아래)')}"><button class="btn" data-act="nr-pick">고르기</button></div>
+        <small>AI가 만든 파일은 이 폴더에 남습니다. 비밀번호나 개인정보가 든 파일은 두지 마세요.</small></div>
+      <div class="modal-foot"><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="nr-create">만들기</button></div></div>
+    </div>`;
+    setTimeout(() => $('#nr-name') && $('#nr-name').focus(), 0);
+  };
+  openModal('', (overlay) => {
+    draw(overlay);
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act]');
+      if (!t) return;
+      const a = t.dataset.act;
+      if (a === 'nr-mode') { st.mode = t.dataset.v; draw(overlay); }
+      if (a === 'nr-solo') { st.solo = t.dataset.v; draw(overlay); }
+      if (a === 'nr-pick') {
+        const f = await api.pickFolder();
+        if (f) { st.folder = f; $('#nr-folder').value = f; }
+      }
+      if (a === 'nr-create') {
+        const name = ($('#nr-name').value || '').trim() || (st.mode === 'solo' ? `${pName(st.solo)}와 대화` : '새 방');
+        try {
+          const room = await api.createRoom({ name, mode: st.mode, soloProvider: st.solo, folder: st.folder });
+          S.rooms.unshift(room);
+          S.currentId = room.id;
+          S.view = 'chat';
+          closeModal();
+          renderAll();
+          setTimeout(() => $('#input') && $('#input').focus(), 0);
+        } catch (err) {
+          toast('방을 만들지 못했습니다: ' + err.message);
+        }
+      }
+    });
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.id === 'nr-name') overlay.querySelector('[data-act="nr-create"]').click();
+    });
+  });
+}
+
+function rolesModal() {
+  const room = cur();
+  if (!room) return;
+  if (room.mode === 'solo') return soloModal();
+  const st = JSON.parse(JSON.stringify(room.roles));
+  const ids = Object.keys(S.info);
+  const draw = (m) => {
+    const head = ids.map((id) => `<th class="prov"><span class="dot ${id}"></span> ${pName(id)}${installed(id) ? '' : '<div style="font-size:12px;color:var(--sub);font-weight:400">미연결</div>'}</th>`).join('');
+    const rows = ROLES.map((r) => {
+      const cfg = st[r.key];
+      const off = r.key === 'design' && !cfg.enabled;
+      const radios = ids.map((id) => `<td><span class="radio ${id} ${cfg.provider === id ? 'on' : ''} ${off ? 'disabled' : ''}" data-act="rm-pick" data-role="${r.key}" data-v="${id}"></span></td>`).join('');
+      const sup = S.info[cfg.provider] && S.info[cfg.provider].supportsEffort;
+      const sugg = (S.info[cfg.provider] && S.info[cfg.provider].modelSuggestions) || [];
+      return `<tr style="${off ? 'opacity:.5' : ''}">
+        <td class="rname"><span>${icon(r.icon, 19)} ${r.label}</span>${r.key === 'design' ? `<label class="switch"><input type="checkbox" data-act="rm-design" ${cfg.enabled ? 'checked' : ''}> 쓰기</label>` : ''}</td>
+        ${radios}
+        <td><select class="select" data-role="${r.key}" data-field="effort" ${sup && !off ? '' : 'disabled'} style="width:100px">${EFFORTS.map(([v, l]) => `<option value="${v}" ${cfg.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td><input class="input" data-role="${r.key}" data-field="model" list="dl-${r.key}" placeholder="기본 모델" value="${esc(cfg.model)}" ${off ? 'disabled' : ''} style="width:220px">
+          <datalist id="dl-${r.key}">${sugg.map((s) => `<option value="${s}">`).join('')}</datalist></td>
+      </tr>`;
+    }).join('');
+    const sameWarn = st.build.provider === st.review.provider ? `<div class="info-line" style="margin-top:12px">만들기와 검토가 같은 AI입니다. 다른 AI가 검토해야 놓친 것을 잘 잡습니다.</div>` : '';
+    m.innerHTML = `<div class="modal wide" data-stop>
+      <div class="modal-head"><h2>역할</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <table class="roles"><tr><th></th>${head}<th>추론 수준</th><th>모델</th></tr>${rows}</table>
+      ${sameWarn}
+      <div class="info-line" style="margin-top:8px">추론 수준은 코덱스에만 적용됩니다. 모델을 비워 두면 각 AI의 기본 모델을 씁니다.</div>
+      <div class="modal-foot"><button class="btn" data-act="rm-reco">추천으로</button>
+        <div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="rm-save">저장</button></div></div>
+    </div>`;
+  };
+  const collect = (m) => {
+    m.querySelectorAll('[data-field]').forEach((el) => { st[el.dataset.role][el.dataset.field] = el.value; });
+  };
+  openModal('', (overlay) => {
+    draw(overlay);
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act]');
+      if (!t) return;
+      const a = t.dataset.act;
+      if (a === 'rm-pick' && !t.classList.contains('disabled')) {
+        collect(overlay);
+        st[t.dataset.role].provider = t.dataset.v;
+        draw(overlay);
+      }
+      if (a === 'rm-design') { collect(overlay); st.design.enabled = t.checked; draw(overlay); }
+      if (a === 'rm-reco') { Object.assign(st, await api.recommend()); draw(overlay); }
+      if (a === 'rm-save') {
+        collect(overlay);
+        await api.updateRoom(room.id, { roles: st });
+        closeModal();
+      }
+    });
+  });
+}
+
+function soloModal() {
+  const room = cur();
+  const st = { p: room.soloProvider, model: room.soloModel || '', effort: room.soloEffort || 'medium' };
+  const draw = (m) => {
+    const sugg = (S.info[st.p] && S.info[st.p].modelSuggestions) || [];
+    m.innerHTML = `<div class="modal" data-stop>
+      <div class="modal-head"><h2>1:1 AI</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <div class="field"><label>AI</label><div class="choice">${Object.keys(S.info).map((id) => `<label class="${st.p === id ? 'on' : ''}" data-act="so-p" data-v="${id}"><span class="dot ${id}"></span>${pName(id)}</label>`).join('')}</div></div>
+      <div class="field"><label>모델</label><input class="input" id="so-model" list="so-dl" placeholder="기본 모델" value="${esc(st.model)}"><datalist id="so-dl">${sugg.map((s) => `<option value="${s}">`).join('')}</datalist></div>
+      ${S.info[st.p] && S.info[st.p].supportsEffort ? `<div class="field"><label>추론 수준</label><select class="select" id="so-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${st.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+      <div class="modal-foot"><button class="btn" data-act="so-team">팀으로 키우기</button><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="so-save">저장</button></div></div></div>`;
+  };
+  openModal('', (overlay) => {
+    draw(overlay);
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act]');
+      if (!t) return;
+      const a = t.dataset.act;
+      const grab = () => { st.model = $('#so-model').value.trim(); if ($('#so-effort')) st.effort = $('#so-effort').value; };
+      if (a === 'so-p') { grab(); st.p = t.dataset.v; draw(overlay); }
+      if (a === 'so-save') { grab(); await api.updateRoom(room.id, { soloProvider: st.p, soloModel: st.model, soloEffort: st.effort }); closeModal(); }
+      if (a === 'so-team') { await api.updateRoom(room.id, { mode: 'team' }); closeModal(); toast('팀 방이 되었습니다. 역할을 확인하세요.'); }
+    });
+  });
+}
+
+function aiModal() {
+  const draw = (m) => {
+    const rows = Object.keys(S.info).map((id) => {
+      const p = S.providers[id];
+      const status = !p ? '<span class="status-no">찾는 중…</span>' : p.installed ? '<span class="status-ok">연결됨</span>' : '<span class="status-no">설치 안 됨</span>';
+      const btns = !p
+        ? ''
+        : p.installed
+          ? `<button class="btn" data-act="ai-login" data-v="${id}">${p.loggedIn ? '다시 로그인' : '로그인'}</button>`
+          : `<button class="btn dark" data-act="ai-install" data-v="${id}">설치</button>`;
+      return `<div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${esc(p && p.version ? p.version : '')}</span></div>${status}${btns}</div>`;
+    }).join('');
+    m.innerHTML = `<div class="modal" data-stop>
+      <div class="modal-head"><h2>AI 연결</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <div class="ai-list">${rows}</div>
+      <div class="info-line" style="margin-top:14px;line-height:1.7">
+        · <b>설치</b>를 누르면 검은 창이 열려 공식 프로그램을 설치합니다 (Node.js 필요, 없으면 받는 페이지가 열립니다).<br>
+        · <b>로그인</b>을 누르면 창이 열립니다. 구독 중인 계정으로 로그인하세요. 코덱스는 ChatGPT 계정을 씁니다.<br>
+        · 끝나면 <b>다시 찾기</b>를 누르세요.</div>
+      <div class="modal-foot"><div class="right"><button class="btn" data-act="ai-detect">${icon('refresh', 16)} 다시 찾기</button></div></div></div>`;
+  };
+  openModal('', (overlay) => {
+    draw(overlay);
+    S.redrawAi = () => draw(overlay);
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act]');
+      if (!t) return;
+      const a = t.dataset.act;
+      if (a === 'ai-detect') {
+        S.providers = {};
+        draw(overlay);
+        S.providers = await api.detect();
+        draw(overlay);
+        renderSidebar();
+      }
+      if (a === 'ai-install') {
+        const r = await api.install(t.dataset.v);
+        toast(r.ok ? '설치 창을 열었습니다. 끝나면 다시 찾기를 누르세요.' : 'Node.js가 필요합니다. 열린 페이지에서 받아 설치한 뒤 앱을 다시 켜세요.', 6000);
+      }
+      if (a === 'ai-login') {
+        const r = await api.login(t.dataset.v);
+        toast(r.hint, 7000);
+      }
+    });
+  });
+}
+
+function settingsModal() {
+  const s = JSON.parse(JSON.stringify(S.settings));
+  openModal(`<div class="modal" data-stop>
+    <div class="modal-head"><h2>설정</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+    <div class="field"><label>테마</label><div class="choice">
+      <label class="${s.theme !== 'dark' ? 'on' : ''}" data-act="st-theme" data-v="light">라이트</label>
+      <label class="${s.theme === 'dark' ? 'on' : ''}" data-act="st-theme" data-v="dark">다크</label></div></div>
+    <div class="field"><label>글자 크기</label><select class="select" id="st-fs">${[13, 14, 15, 16, 17, 18].map((n) => `<option ${n == s.fontSize ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="field"><label>검토 횟수 (최대)</label><select class="select" id="st-rounds">${[1, 2, 3, 4].map((n) => `<option ${n == s.maxReviewRounds ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <small>검토에서 고칠 것이 나오면 만들기가 고치고 다시 검토합니다. 이 횟수까지 반복합니다.</small></div>
+    <div class="field"><label>한 번 부를 때 시간 제한 (분)</label><input class="input" id="st-timeout" type="number" min="1" max="240" value="${s.timeoutMinutes}"></div>
+    <div class="field"><label>새 방 폴더 위치</label><div style="display:flex;gap:8px"><input class="input" id="st-root" placeholder="문서\\AIroom" value="${esc(s.roomsRoot)}"><button class="btn" data-act="st-pick">고르기</button></div></div>
+    <details><summary style="cursor:pointer;font-weight:600;margin-bottom:12px">고급: AI 프로그램 경로</summary>
+      ${Object.keys(S.info).map((id) => `<div class="field"><label><span class="dot ${id}"></span> ${pName(id)}</label>
+        <input class="input" data-prov="${id}" data-f="command" placeholder="${S.info[id].defaultCmd}" value="${esc(s.providers[id]?.command || '')}" style="margin-bottom:6px">
+        <input class="input" data-prov="${id}" data-f="extraArgs" placeholder="추가 인자 (선택)" value="${esc(s.providers[id]?.extraArgs || '')}"></div>`).join('')}
+      <small style="color:var(--sub)">프로그램 이름이 바뀌었거나 다른 곳에 설치했을 때만 바꾸세요.</small>
+    </details>
+    <div class="field" style="margin-top:18px"><label>개인정보</label><small>대화 기록과 설정은 이 컴퓨터에만 저장됩니다. 말을 보내면 입력한 글과 방 폴더에서 AI가 읽은 내용이 직접 연결한 AI 서비스(Anthropic, OpenAI, Google)로 전송되며, 각 서비스의 약관이 적용됩니다.</small></div>
+    <div class="modal-foot"><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="st-save">저장</button></div></div></div>`,
+  (overlay) => {
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act]');
+      if (!t) return;
+      const a = t.dataset.act;
+      if (a === 'st-theme') {
+        s.theme = t.dataset.v;
+        overlay.querySelectorAll('[data-act="st-theme"]').forEach((x) => x.classList.toggle('on', x === t));
+      }
+      if (a === 'st-pick') {
+        const f = await api.pickFolder();
+        if (f) $('#st-root').value = f;
+      }
+      if (a === 'st-save') {
+        s.fontSize = Number($('#st-fs').value);
+        s.maxReviewRounds = Number($('#st-rounds').value);
+        s.timeoutMinutes = Math.max(1, Number($('#st-timeout').value) || 30);
+        s.roomsRoot = $('#st-root').value.trim();
+        overlay.querySelectorAll('[data-prov]').forEach((el) => {
+          s.providers[el.dataset.prov] = s.providers[el.dataset.prov] || {};
+          s.providers[el.dataset.prov][el.dataset.f] = el.value.trim();
+        });
+        S.settings = await api.saveSettings(s);
+        applyTheme();
+        closeModal();
+        renderAll();
+        S.providers = await api.detect();
+        renderSidebar();
+      }
+    });
+  });
+}
+
+function helpModal(first) {
+  openModal(`<div class="modal" data-stop style="width:640px">
+    <div class="modal-head"><h2>${first ? 'AIroom에 오신 것을 환영합니다' : '도움말'}</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+    <div class="help">
+      <p><b>한 번 말하면, 한 AI가 만들고 다른 AI가 검토합니다.</b><br>구독 중인 클로드, ChatGPT(코덱스), 제미나이를 한 팀으로 묶습니다.</p>
+      <h3>1. AI 연결</h3><p>왼쪽 아래 <b>내 AI → 관리</b>에서 설치하고 로그인합니다. API 키는 필요 없습니다.</p>
+      <h3>2. 새 방 만들기</h3><p><b>+ 새 방</b>에서 주제를 적습니다. 팀 방은 팀장·설계·만들기·검토 역할이 있고, 1:1 방은 AI 하나와 대화합니다.</p>
+      <h3>3. 메신저처럼 말하기</h3><p>할 일을 적으면 만들기 담당이 방 폴더에 결과를 만들고, 다른 AI가 검토합니다. 고칠 것이 나오면 만들기가 고치고 다시 검토합니다.</p>
+      <h3>안전</h3><p>설계·검토·팀장은 읽기만 합니다. 만들기는 방 폴더 안의 파일만 고칩니다. 명령 실행은 오른쪽 <b>권한</b>에서 확인 카드를 거쳐야 켜집니다.</p>
+      <h3>화면</h3><ul><li><b>터미널</b>: AI가 실제로 한 일(읽은 파일, 실행한 명령)을 봅니다.</li><li><b>오피스</b>: 어느 역할이 일하는지(초록), 기다리는지(노랑), 쉬는지(회색) 보입니다.</li><li><b>폴더</b>: 만든 파일을 탐색기로 엽니다.</li></ul>
+    </div>
+    <div class="modal-foot"><div class="right">${first ? '<button class="btn" data-act="close">나중에</button><button class="btn dark" data-act="go-ai">AI 연결하기</button>' : '<button class="btn dark" data-act="close">닫기</button>'}</div></div></div>`,
+  (overlay) => {
+    overlay.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-act="go-ai"]');
+      if (t) { closeModal(); aiModal(); }
+    });
+  });
+}
+
+function deleteModal() {
+  const room = cur();
+  openModal(`<div class="modal" data-stop style="width:480px">
+    <div class="modal-head"><h2>방을 지울까요?</h2></div>
+    <p style="color:var(--sub);line-height:1.6">「${esc(room.name)}」의 대화 기록을 지웁니다. AI가 만든 파일이 든 폴더는 지우지 않고 그대로 둡니다.</p>
+    <div class="info-line">${esc(room.folder)}</div>
+    <div class="modal-foot"><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="del-yes">지우기</button></div></div></div>`,
+  (overlay) => {
+    overlay.addEventListener('click', async (e) => {
+      if (!e.target.closest('[data-act="del-yes"]')) return;
+      await api.deleteRoom(room.id);
+      S.rooms = S.rooms.filter((r) => r.id !== room.id);
+      S.currentId = S.rooms[0] && S.rooms[0].id;
+      closeModal();
+      renderAll();
+    });
+  });
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-act]');
+  if (!t) return;
+  const a = t.dataset.act;
+  const room = cur();
+  if (a === 'overlay' && e.target === t) return closeModal();
+  if (a === 'close') return closeModal();
+  switch (a) {
+    case 'toggle-side': S.sideCollapsed = !S.sideCollapsed; renderSidebar(); break;
+    case 'toggle-panel': S.panelCollapsed = !S.panelCollapsed; renderPanel(); break;
+    case 'toggle-ai': S.aiOpen = !S.aiOpen; renderSidebar(); break;
+    case 'toggle-office': if (!e.target.closest('[data-act="toggle-panel"]')) { S.officeOpen = !S.officeOpen; renderPanel(); } break;
+    case 'toggle-roles': S.rolesOpen = !S.rolesOpen; renderPanel(); break;
+    case 'open-room': S.currentId = t.dataset.id; S.editingTitle = false; S.forceScroll = true; renderAll(); break;
+    case 'new-room': newRoomModal(); break;
+    case 'settings': settingsModal(); break;
+    case 'help': helpModal(false); break;
+    case 'ai-manage': aiModal(); break;
+    case 'detect': toast('AI를 다시 찾는 중…'); S.providers = await api.detect(); renderSidebar(); toast('다시 찾았습니다.'); break;
+    case 'edit-title': S.editingTitle = true; renderMain(); break;
+    case 'save-title': saveTitle(); break;
+    case 'view': S.view = t.dataset.v; renderMain(); break;
+    case 'open-folder': api.openFolder(room.id); break;
+    case 'delete-room': deleteModal(); break;
+    case 'send': sendMessage(); break;
+    case 'stop': api.stop(room.id); toast('멈추는 중…'); break;
+    case 'edit-roles': rolesModal(); break;
+    case 'perm-edit': if (room.permission === 'full') await api.updateRoom(room.id, { permission: 'edit' }); S.confirm = null; renderPanel(); renderStatus(); break;
+    case 'perm-full': if (room.permission !== 'full') { S.confirm = { roomId: room.id, kind: 'full' }; renderPanel(); renderStatus(); } break;
+    case 'confirm-full': await api.updateRoom(S.confirm.roomId, { permission: 'full' }); S.confirm = null; renderPanel(); renderStatus(); toast('이 방에서 명령 실행을 허용했습니다.'); break;
+    case 'confirm-cancel': S.confirm = null; renderPanel(); renderStatus(); break;
+    default: break;
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#modal-root').innerHTML) closeModal();
+});
+
+api.onRoom((room) => {
+  const i = S.rooms.findIndex((r) => r.id === room.id);
+  if (i >= 0) {
+    room.logs = S.rooms[i].logs && S.rooms[i].logs.length > (room.logs || []).length ? S.rooms[i].logs : room.logs;
+    S.rooms[i] = room;
+  } else S.rooms.unshift(room);
+  if (!room.messages.some((m) => m.pending)) delete S.liveLine[room.id];
+  renderSidebar();
+  if (room.id === S.currentId) {
+    renderMessages();
+    updateComposer();
+    renderPanel();
+    if (!$('#main .main-head h1') || $('#main .main-head h1').textContent !== room.name) if (!S.editingTitle) renderMain();
+  }
+});
+api.onLog((roomId, entry) => appendLog(roomId, entry));
+api.onProviders((p) => {
+  S.providers = p;
+  renderSidebar();
+  if (S.redrawAi && $('#modal-root .ai-list')) S.redrawAi();
+});
+api.onRunning((ids) => {
+  S.running = new Set(ids);
+  renderSidebar();
+  updateComposer();
+  renderPanel();
+  renderStatus();
+});
+api.onActivity((roomId, a) => {
+  S.activity[roomId] = a;
+  if (roomId === S.currentId) renderPanel();
+});
+
+(async function init() {
+  const st = await api.state();
+  S.rooms = st.rooms;
+  S.settings = st.settings;
+  S.providers = st.providers;
+  S.info = st.providerInfo;
+  S.running = new Set(st.running);
+  S.activity = st.activity;
+  S.version = st.version;
+  S.drafts = {};
+  S.currentId = S.rooms[0] && S.rooms[0].id;
+  applyTheme();
+  renderAll();
+  if (st.firstRun) {
+    api.firstRunDone();
+    helpModal(true);
+  }
+})();
