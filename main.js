@@ -6,6 +6,7 @@ const providers = require('./src/providers');
 const auth = require('./src/auth');
 const { readCodexRolloutLimits } = require('./src/usage');
 const { handleRequest, recommendRoles } = require('./src/orchestrator');
+const { PRESETS } = require('./src/presets');
 const { setupUpdater, checkForUpdates, installUpdate, updateState } = require('./src/updater');
 
 let win;
@@ -51,10 +52,11 @@ function publicState() {
     firstRun: store.data.firstRun,
     update: updateState(),
     usage: usageSummary(),
+    presets: PRESETS.map(({ key, label, desc }) => ({ key, label, desc })),
   };
 }
 
-function makeRoom({ name, mode, soloProvider, folder, roles }) {
+function makeRoom({ name, mode, soloProvider, folder, roles, preset }) {
   const id = uid();
   const dir = folder && folder.trim() ? folder : path.join(roomsRoot(), `${safeName(name)}-${id.slice(-4)}`);
   fs.mkdirSync(dir, { recursive: true });
@@ -67,7 +69,8 @@ function makeRoom({ name, mode, soloProvider, folder, roles }) {
     soloEffort: 'medium',
     folder: dir,
     permission: 'edit',
-    roles: roles || recommendRoles(availableProviders()),
+    preset: preset || '',
+    roles: roles || recommendRoles(availableProviders(), preset),
     messages: [],
     logs: [],
     createdAt: Date.now(),
@@ -115,6 +118,7 @@ function recordUsage(room, { role, provider, usage, msgId }) {
   d.usage.push(rec);
   if (d.usage.length > 5000) d.usage.splice(0, d.usage.length - 5000);
   if (usage.limits && usage.limits.length) d.limits[provider] = { items: usage.limits, at: Date.now(), source: 'run' };
+  if (provider === 'gemini') refreshAgyQuota();
   const msg = room.messages.find((m) => m.id === msgId);
   if (msg) msg.usage = { input: rec.input, output: rec.output, cached: rec.cached, costUsd: rec.costUsd };
   store.save();
@@ -172,10 +176,24 @@ function refreshCodexLimits() {
   } catch { /* 없음 */ }
 }
 
+function storeAgyQuota(q) {
+  if (!q || !q.ok) return false;
+  usageData().limits.gemini = { items: q.limits, at: q.at || Date.now(), source: 'quota' };
+  store.save();
+  return true;
+}
+
+async function refreshAgyQuota() {
+  try {
+    if (storeAgyQuota(await providers.agyQuota(store.data.settings))) send('usage', usageSummary());
+  } catch { /* 못 읽음 */ }
+}
+
 async function refreshProviders() {
   refreshCodexLimits();
   const results = await Promise.all(providers.PROVIDER_IDS.map((id) => providers.detect(id, store.data.settings)));
   providerStatus = Object.fromEntries(results.map((r) => [r.id, r]));
+  storeAgyQuota(providers.getLastAgyQuota());
   send('providers', providerStatus);
   send('usage', usageSummary());
   return providerStatus;
@@ -297,7 +315,7 @@ function registerIpc() {
     send('usage', s);
     return s;
   });
-  ipcMain.handle('recommend', () => recommendRoles(availableProviders()));
+  ipcMain.handle('recommend', (_e, preset) => recommendRoles(availableProviders(), preset));
 
   ipcMain.handle('room:create', (_e, opts) => {
     const room = makeRoom(opts || {});
@@ -308,7 +326,7 @@ function registerIpc() {
   ipcMain.handle('room:update', (_e, id, patch) => {
     const room = store.room(id);
     if (!room) return null;
-    const allowed = ['name', 'mode', 'soloProvider', 'soloModel', 'soloEffort', 'roles', 'permission', 'folder'];
+    const allowed = ['name', 'mode', 'soloProvider', 'soloModel', 'soloEffort', 'roles', 'permission', 'folder', 'preset'];
     for (const k of allowed) if (k in patch) room[k] = patch[k];
     if (patch.folder) fs.mkdirSync(patch.folder, { recursive: true });
     room.updatedAt = Date.now();
@@ -357,6 +375,12 @@ function registerIpc() {
     if (st.status === 'success') refreshProviders();
   };
   ipcMain.handle('provider:install', async (_e, id) => {
+    const info = providers.PROVIDERS[id];
+    if (!info.npmPackage) {
+      // Antigravity CLI 는 npm 이 아니라 공식 설치 프로그램으로 깝니다.
+      shell.openExternal(info.installUrl);
+      return { ok: false, reason: 'url' };
+    }
     if (!(await providers.hasNpm())) {
       shell.openExternal('https://nodejs.org/ko/download');
       return { ok: false, reason: 'node' };

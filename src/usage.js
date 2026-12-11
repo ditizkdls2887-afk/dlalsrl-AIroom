@@ -171,28 +171,63 @@ function readCodexRolloutLimits(sinceMs = 0) {
   return null;
 }
 
+// Antigravity(agy) stream-json 의 result.usage: input_tokens, output_tokens, thinking_tokens, cache_read_tokens
 function parseGemini(stdout) {
   const u = emptyUsage();
-  const s = String(stdout || '');
-  const a = s.indexOf('{');
-  const b = s.lastIndexOf('}');
-  if (a < 0 || b <= a) return u;
-  let j;
-  try {
-    j = JSON.parse(s.slice(a, b + 1));
-  } catch {
-    return u;
-  }
-  const models = (j.stats && j.stats.models) || {};
-  for (const [name, m] of Object.entries(models)) {
-    const t = m.tokens || {};
-    const cached = num(t.cached);
-    u.input += Math.max(0, num(t.prompt) - cached);
-    u.cached += cached;
-    u.output += num(t.candidates) + num(t.thoughts);
-    u.models.push(name);
+  for (const ev of jsonLines(stdout)) {
+    const r = ev.event === 'result' ? ev.result : !ev.event && ev.usage ? ev : null;
+    if (ev.event === 'init' && ev.init && ev.init.model) u.models = [ev.init.model];
+    if (!r || !r.usage) continue;
+    const us = r.usage;
+    u.cached = num(us.cache_read_tokens);
+    u.input = num(us.input_tokens);
+    u.output = num(us.output_tokens) + num(us.thinking_tokens);
   }
   return u;
+}
+
+// 한도 이름 정하기: 창(window)이나 이름에 든 단어로 5시간·주간을 가립니다.
+function agyLabel(b, group) {
+  const s = `${b.window || ''} ${b.id || ''} ${b.name || ''}`.toLowerCase();
+  let base = null;
+  if (/(^|\W)(5h|5 ?hours?|five)/.test(s) || /hour/.test(s)) base = '5시간';
+  else if (/week|7d|7 ?days?|seven/.test(s)) base = '주간';
+  else if (/day|24h/.test(s)) base = '하루';
+  const extra = group && group.name ? group.name : b.name || b.id || '';
+  const model = extra && !/^(default|all)$/i.test(extra) ? String(extra) : '';
+  if (base) return { base, label: base, model };
+  return { base: null, label: String(extra || '한도'), model: '' };
+}
+
+/** agy -p /usage --output-format json 결과 → 한도 목록 */
+function parseAgyQuota(stdout) {
+  const s = String(stdout || '');
+  const a = s.indexOf('{');
+  const z = s.lastIndexOf('}');
+  if (a < 0 || z <= a) return { ok: false, limits: [] };
+  let j;
+  try {
+    j = JSON.parse(s.slice(a, z + 1));
+  } catch {
+    return { ok: false, limits: [] };
+  }
+  const r = j.event === 'result' && j.result ? j.result : j;
+  if (r.status && r.status !== 'SUCCESS' && r.status !== 'OK') {
+    return { ok: false, limits: [], error: typeof r.error === 'string' ? r.error : r.status };
+  }
+  const data = (r.command && r.command.data) || r.data || {};
+  const limits = [];
+  for (const g of Array.isArray(data.groups) ? data.groups : []) {
+    for (const b of Array.isArray(g.buckets) ? g.buckets : []) {
+      const rem = [b.remaining_fraction, b.remainingFraction, b.remaining].find((v) => typeof v === 'number');
+      if (rem == null) continue;
+      let resetsAt = toMs(b.reset_time || b.resetTime);
+      if (resetsAt != null && resetsAt <= 86400000) resetsAt = null; // 아직 안 쓴 창은 0 으로 옵니다
+      const { base, label, model } = agyLabel(b, Array.isArray(data.groups) && data.groups.length > 1 ? g : null);
+      limits.push({ label, base, model, usedPercent: Math.max(0, Math.min(100, (1 - rem) * 100)), resetsAt, status: null });
+    }
+  }
+  return { ok: limits.length > 0, limits, error: limits.length ? null : '한도 정보가 비어 있습니다.' };
 }
 
 function parseUsage(id, stdout) {
@@ -202,4 +237,4 @@ function parseUsage(id, stdout) {
   return emptyUsage();
 }
 
-module.exports = { parseUsage, readCodexRolloutLimits, windowLabel };
+module.exports = { parseUsage, readCodexRolloutLimits, windowLabel, parseAgyQuota };

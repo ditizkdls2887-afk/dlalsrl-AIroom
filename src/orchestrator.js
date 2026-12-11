@@ -1,5 +1,6 @@
 // 팀 방의 일 흐름: (설계) → 만들기 → 검토 → (고치기 → 다시 검토)… → 팀장 정리
 const { PROVIDERS, PROVIDER_IDS } = require('./providers');
+const { getPreset } = require('./presets');
 
 const ROLE_INFO = {
   lead: { label: '팀장', access: 'read' },
@@ -13,19 +14,31 @@ function pLabel(id) {
   return (PROVIDERS[id] && PROVIDERS[id].label) || id;
 }
 
-/** 연결된 AI 목록으로 역할을 추천합니다. 만들기와 검토는 가능한 한 서로 다른 AI. */
-function recommendRoles(available) {
+/**
+ * 연결된 AI 목록(과 작업 종류)으로 역할을 추천합니다. 만들기와 검토는 가능한 한 서로 다른 AI.
+ * 작업 종류(presetKey)를 주면 그 종류의 추천 순서와 역할별 지시 문장을 씁니다.
+ */
+function recommendRoles(available, presetKey) {
   const avail = PROVIDER_IDS.filter((id) => available.includes(id));
-  const pick = (order, not) => order.find((id) => avail.includes(id) && id !== not) || order.find((id) => avail.includes(id)) || 'claude';
-  const build = pick(['claude', 'codex', 'gemini']);
-  const review = pick(['codex', 'gemini', 'claude'], build);
-  const lead = pick(['claude', 'codex', 'gemini']);
-  const design = pick(['gemini', 'claude', 'codex']);
+  const preset = getPreset(presetKey);
+  const order = (preset && preset.prefer) || {
+    lead: ['claude', 'codex', 'gemini'],
+    design: ['gemini', 'claude', 'codex'],
+    build: ['claude', 'codex', 'gemini'],
+    review: ['codex', 'gemini', 'claude'],
+  };
+  const pick = (list, not) => list.find((id) => avail.includes(id) && id !== not) || list.find((id) => avail.includes(id)) || list[0];
+  const build = pick(order.build);
+  const review = pick(order.review, build);
+  const lead = pick(order.lead);
+  const design = pick(order.design);
+  const ins = (preset && preset.instructions) || {};
+  const designOn = preset ? preset.design && avail.length >= 2 : avail.length >= 3;
   return {
-    lead: { provider: lead, model: '', effort: 'high' },
-    design: { provider: design, model: '', effort: 'high', enabled: avail.length >= 3 },
-    build: { provider: build, model: '', effort: 'medium' },
-    review: { provider: review, model: '', effort: 'high' },
+    lead: { provider: lead, model: '', effort: 'high', instruction: ins.lead || '' },
+    design: { provider: design, model: '', effort: 'high', enabled: designOn, instruction: ins.design || '' },
+    build: { provider: build, model: '', effort: 'medium', instruction: ins.build || '' },
+    review: { provider: review, model: '', effort: 'high', instruction: ins.review || '' },
   };
 }
 
@@ -145,7 +158,10 @@ async function handleRequest(ctx, request) {
   const { room, settings } = ctx;
   const access = (role) => (role === 'build' || role === 'solo') && room.permission === 'full' ? 'full' : ROLE_INFO[role].access;
 
-  const call = async (roleKey, cfg, prompt) => {
+  const call = async (roleKey, cfg, basePrompt) => {
+    // 이 방에서 역할에 따로 준 지시(작업 종류 추천 문장 등)를 덧붙입니다.
+    const extra = (cfg.instruction || '').trim();
+    const prompt = extra ? `${basePrompt}\n\n## 이 방에서 이 역할에 주는 추가 지시\n${extra}` : basePrompt;
     const msgId = ctx.post({ role: roleKey === 'fix' ? 'build' : roleKey, provider: cfg.provider, text: '', pending: true });
     const role = roleKey === 'fix' ? 'build' : roleKey;
     ctx.setActivity(role, 'working');

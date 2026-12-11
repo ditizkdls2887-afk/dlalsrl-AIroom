@@ -71,15 +71,14 @@ function renderSidebar() {
         : !p ? '찾는 중…' : !p.installed ? '설치 안 됨' : p.loggedIn === false ? '<span class="status-warn">로그인 필요</span>' : `<span class="ok-text">연결됨</span> ${esc(p.version)}`;
       const ready = p && p.installed && p.loggedIn !== false && !(a && a.status === 'running');
       const u = S.usage && S.usage.byProvider[id];
-      const lims = u && u.limits ? u.limits.items.filter((x) => typeof x.usedPercent === 'number') : [];
-      const top = lims.length ? Math.max(...lims.map((x) => x.usedPercent)) : null;
+      const rows = limitRows(id);
+      const known = rows.filter((r) => r.item && typeof r.item.usedPercent === 'number');
+      const top = known.length ? Math.max(...known.map((r) => r.item.usedPercent)) : null;
       let sub = st;
       if (ready) {
-        const parts = [];
-        if (lims.length) parts.push(lims.map((x) => `${x.label} ${fmtPct(x.usedPercent)}${x.resetsAt ? ` · ${fmtReset(x.resetsAt)}` : ''}`).join('<br>'));
-        else if (u && u.limits && u.limits.items.some((x) => x.status)) parts.push(u.limits.items.map((x) => `${x.label} ${limitStatus(x.status)}`).join(' · '));
-        parts.push(`오늘 ${fmtTok(u ? u.today.input + u.today.output : 0)} 토큰`);
-        sub = parts.join('<br>');
+        const lines = rows.map((r) => `${r.label} ${r.item ? (typeof r.item.usedPercent === 'number' ? fmtPct(r.item.usedPercent) : esc(limitStatus(r.item.status))) + (r.item.resetsAt ? ` · ${fmtReset(r.item.resetsAt)}` : '') : '<span class="muted">못 읽음</span>'}`);
+        lines.push(`오늘 ${fmtTok(u ? u.today.input + u.today.output : 0)} 토큰`);
+        sub = lines.join('<br>');
       }
       return `<div class="ai-row" data-act="usage" title="사용량 자세히"><div class="t"><span class="dot ${id}"></span>${pName(id)}${top != null ? ` <span class="pct">${fmtPct(top)}</span>` : ''}</div><div class="s">${sub}</div></div>`;
     })
@@ -138,6 +137,23 @@ function fmtAgo(ms) {
 function limitStatus(st) {
   return { allowed: '여유 있음', allowed_warning: '한도 가까움', rejected: '한도 도달' }[st] || st || '';
 }
+// AI별 한도를 "5시간"·"주간" 두 줄로 맞춥니다. 같은 종류가 여럿이면(모델별) 가장 많이 쓴 것을 보여 줍니다.
+function limitBase(x) {
+  const l = x.base || x.label || '';
+  if (l.startsWith('5시간')) return '5시간';
+  if (l.startsWith('주간')) return '주간';
+  return null;
+}
+function limitRows(id) {
+  const u = S.usage && S.usage.byProvider[id];
+  const items = (u && u.limits && u.limits.items) || [];
+  return ['5시간', '주간'].map((label) => {
+    const same = items.filter((x) => limitBase(x) === label);
+    const item = same.sort((a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1))[0] || null;
+    return { label, item };
+  });
+}
+
 function usageLine(u) {
   const parts = [`입력 ${fmtTok(u.input)}`, `출력 ${fmtTok(u.output)}`];
   if (u.cached) parts.push(`캐시 ${fmtTok(u.cached)}`);
@@ -454,14 +470,18 @@ function closeModal() {
 function newRoomModal() {
   const avail = Object.keys(S.info).filter(installed);
   const solo0 = avail[0] || 'claude';
-  const st = { mode: 'team', solo: solo0, folder: '' };
+  const st = { mode: 'team', solo: solo0, folder: '', preset: '', reco: null };
   const draw = (m) => {
-    m.innerHTML = `<div class="modal" data-stop>
+    m.innerHTML = `<div class="modal" data-stop style="width:780px">
       <div class="modal-head"><h2>새 방</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
       <div class="field"><label>주제</label><input class="input" id="nr-name" placeholder="예: 가게 소개 페이지" value="${esc($('#nr-name')?.value || '')}"></div>
       <div class="field"><label>방식</label><div class="choice">
         <label class="${st.mode === 'team' ? 'on' : ''}" data-act="nr-mode" data-v="team">${icon('person', 17)} 팀 (만들기 + 다른 AI 검토)</label>
         <label class="${st.mode === 'solo' ? 'on' : ''}" data-act="nr-mode" data-v="solo">${icon('chat', 17)} 1:1 (AI 하나와 대화)</label></div>
+        ${st.mode === 'team' ? `<div class="field" style="margin:16px 0 0"><label>작업 종류 <span class="muted" style="font-weight:400">고르면 AI 조합과 역할별 지시가 채워집니다</span></label>
+          <div class="presets"><label class="${!st.preset ? 'on' : ''}" data-act="nr-preset" data-v=""><b>직접 정하기</b><small>기본 추천</small></label>${(S.presets || []).map((p) => `<label class="${st.preset === p.key ? 'on' : ''}" data-act="nr-preset" data-v="${p.key}"><b>${esc(p.label)}</b><small>${esc(p.desc)}</small></label>`).join('')}</div>
+          ${st.reco ? `<div class="reco">${['design', 'build', 'review'].filter((k) => k !== 'design' || st.reco.design.enabled).map((k) => `<span>${ROLE_LABEL[k]} <span class="dot ${st.reco[k].provider}"></span> ${pName(st.reco[k].provider)}</span>`).join(' · ')}
+            ${st.reco.build.instruction ? `<div class="reco-ins"><b>만들기 지시</b> ${esc(st.reco.build.instruction)}</div><div class="reco-ins"><b>검토 지시</b> ${esc(st.reco.review.instruction)}</div>` : ''}</div>` : ''}</div>` : ''}
         ${st.mode === 'team' ? `<small>${avail.length >= 2 ? '연결된 AI에 맞춰 역할을 추천합니다. 방을 만든 뒤 오른쪽 <b>역할 → 바꾸기</b>에서 바꿀 수 있습니다.' : 'AI가 하나뿐이면 같은 AI가 새 대화로 검토합니다. 다른 AI가 검토하게 하려면 내 AI에서 하나 더 연결하세요.'}</small>` : ''}
       </div>
       ${st.mode === 'solo' ? `<div class="field"><label>대화할 AI</label><div class="choice">${Object.keys(S.info).map((id) => `<label class="${st.solo === id ? 'on' : ''}" data-act="nr-solo" data-v="${id}"><span class="dot ${id}"></span>${pName(id)}${installed(id) ? '' : ' <span class="status-no">(미연결)</span>'}</label>`).join('')}</div></div>` : ''}
@@ -472,13 +492,19 @@ function newRoomModal() {
     </div>`;
     setTimeout(() => $('#nr-name') && $('#nr-name').focus(), 0);
   };
-  openModal('', (overlay) => {
+  openModal('', async (overlay) => {
+    st.reco = await api.recommend();
     draw(overlay);
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act]');
       if (!t) return;
       const a = t.dataset.act;
       if (a === 'nr-mode') { st.mode = t.dataset.v; draw(overlay); }
+      if (a === 'nr-preset') {
+        st.preset = t.dataset.v;
+        st.reco = await api.recommend(st.preset || undefined);
+        draw(overlay);
+      }
       if (a === 'nr-solo') { st.solo = t.dataset.v; draw(overlay); }
       if (a === 'nr-pick') {
         const f = await api.pickFolder();
@@ -487,7 +513,7 @@ function newRoomModal() {
       if (a === 'nr-create') {
         const name = ($('#nr-name').value || '').trim() || (st.mode === 'solo' ? `${pName(st.solo)}와 대화` : '새 방');
         try {
-          const room = await api.createRoom({ name, mode: st.mode, soloProvider: st.solo, folder: st.folder });
+          const room = await api.createRoom({ name, mode: st.mode, soloProvider: st.solo, folder: st.folder, preset: st.mode === 'team' ? st.preset : '' });
           S.rooms.unshift(room);
           S.currentId = room.id;
           S.view = 'chat';
@@ -510,6 +536,7 @@ function rolesModal() {
   if (!room) return;
   if (room.mode === 'solo') return soloModal();
   const st = JSON.parse(JSON.stringify(room.roles));
+  st.__preset = room.preset || '';
   const ids = Object.keys(S.info);
   const draw = (m) => {
     const head = ids.map((id) => `<th class="prov"><span class="dot ${id}"></span> ${pName(id)}${installed(id) ? '' : '<div style="font-size:12px;color:var(--sub);font-weight:400">미연결</div>'}</th>`).join('');
@@ -530,7 +557,12 @@ function rolesModal() {
     const sameWarn = st.build.provider === st.review.provider ? `<div class="info-line" style="margin-top:12px">만들기와 검토가 같은 AI입니다. 다른 AI가 검토해야 놓친 것을 잘 잡습니다.</div>` : '';
     m.innerHTML = `<div class="modal wide" data-stop>
       <div class="modal-head"><h2>역할</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <div class="field" style="display:flex;align-items:center;gap:10px"><label style="margin:0">작업 종류</label>
+        <select class="select" id="rm-preset" style="width:240px"><option value="">직접 정하기</option>${(S.presets || []).map((p) => `<option value="${p.key}" ${st.__preset === p.key ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
+        <span class="muted">바꾸면 AI 조합과 역할별 지시가 그 종류의 추천으로 채워집니다.</span></div>
       <table class="roles"><tr><th></th>${head}<th>추론 수준</th><th>모델</th></tr>${rows}</table>
+      <div class="usec" style="margin-top:18px">역할별 지시 <span class="muted" style="font-weight:400">AI에게 매번 덧붙여 보내는 문장입니다. 비워 둬도 됩니다.</span></div>
+      <div class="ins-grid">${ROLES.map((r) => `<label>${icon(r.icon, 16)} ${r.label}</label><textarea class="input ins" data-role="${r.key}" data-field="instruction" rows="2" placeholder="예: 휴대폰 화면도 꼭 확인하세요">${esc(st[r.key].instruction || '')}</textarea>`).join('')}</div>
       ${sameWarn}
       <div class="info-line" style="margin-top:8px">추론 수준은 코덱스에만 적용됩니다. 모델을 비워 두면 각 AI의 기본 모델을 씁니다.</div>
       <div class="modal-foot"><button class="btn" data-act="rm-reco">추천으로</button>
@@ -540,8 +572,18 @@ function rolesModal() {
   const collect = (m) => {
     m.querySelectorAll('[data-field]').forEach((el) => { st[el.dataset.role][el.dataset.field] = el.value; });
   };
+  const changePreset = async (m, key) => {
+    collect(m);
+    const reco = await api.recommend(key || undefined);
+    for (const k of ['lead', 'design', 'build', 'review']) st[k] = { ...st[k], ...reco[k] };
+    st.__preset = key;
+    draw(m);
+  };
   openModal('', (overlay) => {
     draw(overlay);
+    overlay.addEventListener('change', (e) => {
+      if (e.target.id === 'rm-preset') changePreset(overlay, e.target.value);
+    });
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act]');
       if (!t) return;
@@ -552,10 +594,12 @@ function rolesModal() {
         draw(overlay);
       }
       if (a === 'rm-design') { collect(overlay); st.design.enabled = t.checked; draw(overlay); }
-      if (a === 'rm-reco') { Object.assign(st, await api.recommend()); draw(overlay); }
+      if (a === 'rm-reco') { await changePreset(overlay, st.__preset); }
       if (a === 'rm-save') {
         collect(overlay);
-        await api.updateRoom(room.id, { roles: st });
+        const preset = st.__preset;
+        delete st.__preset;
+        await api.updateRoom(room.id, { roles: st, preset });
         closeModal();
       }
     });
@@ -609,7 +653,7 @@ function aiModal() {
       let btns = '';
       if (running) btns = `<button class="btn" data-act="ai-cancel" data-v="${id}">취소</button>`;
       else if (p && p.installed) btns = `<button class="btn ${p.loggedIn === false ? 'dark' : ''}" data-act="ai-login" data-v="${id}">${p.loggedIn ? '다시 로그인' : '로그인'}</button>`;
-      else if (p) btns = `<button class="btn dark" data-act="ai-install" data-v="${id}">설치</button>`;
+      else if (p) btns = `<button class="btn dark" data-act="ai-install" data-v="${id}">${S.info[id].npmPackage ? '설치' : '설치 페이지 열기'}</button>`;
       let detail = '';
       if (running && a.kind === 'install') {
         detail = `<div class="ai-auth">공식 프로그램(${esc(S.info[id].npmPackage)})을 설치하고 있습니다. 몇 분 걸릴 수 있습니다.</div>`;
@@ -623,7 +667,7 @@ function aiModal() {
       } else if (a && a.status === 'error') {
         detail = `<div class="ai-auth err-text">${esc(a.message || '실패했습니다.')}</div>`;
       }
-      return `<div class="ai-block"><div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${esc(p && p.version ? p.version : '')}</span></div>${aiStatusHtml(id)}${btns}</div>${detail}</div>`;
+      return `<div class="ai-block"><div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${S.info[id].engine ? esc(S.info[id].engine) + ' ' : ''}${esc(p && p.version ? p.version : '')}</span></div>${aiStatusHtml(id)}${btns}</div>${detail}</div>`;
     }).join('');
     m.innerHTML = `<div class="modal" data-stop style="width:620px">
       <div class="modal-head"><h2>AI 연결</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
@@ -663,7 +707,7 @@ function aiModal() {
         draw(overlay);
         const r = await api.install(id);
         if (!r.ok) {
-          S.auth[id] = { id, status: 'error', message: 'Node.js가 필요합니다. 열린 페이지에서 받아 설치한 뒤 앱을 다시 켜세요.' };
+          S.auth[id] = { id, status: 'error', message: r.reason === 'url' ? '열린 공식 페이지에서 Antigravity를 설치한 뒤 다시 찾기를 누르세요.' : 'Node.js가 필요합니다. 열린 페이지에서 받아 설치한 뒤 앱을 다시 켜세요.' };
           draw(overlay);
         }
       }
@@ -683,9 +727,9 @@ function aiModal() {
 }
 
 const USAGE_LIMITS_NOTE = {
-  claude: '구독 한도 %는 클로드가 작업 중 한도 정보를 보내 줄 때만 보입니다. 비용은 API 요금으로 환산한 참고값이며, 구독에서 따로 청구되지 않습니다.',
+  claude: '한도는 클로드가 작업 중 보내 주는 정보로만 읽어서, 앱에서 클로드를 한 번 이상 써야 보이고 그래도 못 읽을 수 있습니다. 비용은 API 요금으로 환산한 참고값이며, 구독에서 따로 청구되지 않습니다.',
   codex: '한도 %는 코덱스가 이 컴퓨터에 남긴 실행 기록의 마지막 값입니다(앱 밖에서 쓴 것 포함). 비용 정보는 주지 않습니다.',
-  gemini: '제미나이는 한도나 남은 횟수, 비용 정보를 주지 않습니다. 토큰만 보입니다.',
+  gemini: '제미나이는 Antigravity CLI 의 /usage 로 남은 한도를 읽습니다(토큰을 쓰지 않음). 비용 정보는 주지 않습니다.',
 };
 
 function usageModal() {
@@ -694,11 +738,18 @@ function usageModal() {
     const cards = Object.keys(S.info).map((id) => {
       const u = U.byProvider[id] || { today: {}, week: {}, all: {} };
       const lim = u.limits;
-      const limHtml = lim && lim.items.length
-        ? lim.items.map((x) => `<div class="lim"><span>${esc(x.label)}</span>${typeof x.usedPercent === 'number'
+      const limItem = (label, x) => `<div class="lim"><span>${esc(label)}</span>${!x
+          ? '<div class="bar"></div><b class="muted">못 읽음</b>'
+          : typeof x.usedPercent === 'number'
             ? `<div class="bar"><i style="width:${Math.min(100, x.usedPercent)}%"></i></div><b>${fmtPct(x.usedPercent)}</b>`
-            : `<b>${esc(limitStatus(x.status))}</b>`}<small>${x.resetsAt ? fmtReset(x.resetsAt) : ''}</small></div>`).join('') + `<small class="muted">${fmtAgo(lim.at)} 기준</small>`
-        : '<div class="muted">한도 정보 없음</div>';
+            : `<div class="bar"></div><b>${esc(limitStatus(x.status))}</b>`}<small>${x && x.model ? esc(x.model) + ' · ' : ''}${x && x.resetsAt ? fmtReset(x.resetsAt) : x ? '초기화 시간 못 읽음' : ''}</small></div>`;
+      const items = (lim && lim.items) || [];
+      const fixed = ['5시간', '주간'].map((b) => {
+        const same = items.filter((x) => limitBase(x) === b);
+        return same.length ? same.map((x) => limItem(x.label, x)).join('') : limItem(b, null);
+      }).join('');
+      const extra = items.filter((x) => !limitBase(x)).map((x) => limItem(x.label, x)).join('');
+      const limHtml = fixed + extra + (lim ? `<small class="muted">${fmtAgo(lim.at)} 기준</small>` : '');
       const row = (label, t) => `<tr><td>${label}</td><td>${fmtTok(t.input || 0)}</td><td>${fmtTok(t.output || 0)}</td><td>${fmtTok(t.cached || 0)}</td><td>${t.runs || 0}</td>${id === 'claude' ? `<td>${t.hasCost ? fmtUsd(t.costUsd) : '-'}</td>` : ''}</tr>`;
       return `<div class="ucard"><div class="uhead"><span class="dot ${id}"></span>${pName(id)}</div>
         <div class="usec">구독 한도</div>${limHtml}
@@ -720,7 +771,7 @@ function usageModal() {
       <div class="ucards">${cards}</div>
       <h3 class="uh3">방별</h3>${rooms}
       <h3 class="uh3">최근 작업</h3>${recent}
-      <div class="unote" style="margin-top:16px"><b>보여줄 수 없는 것</b> · 클로드·제미나이의 웹·앱이나 터미널에서 직접 쓴 사용량은 토큰 기록에 들어가지 않습니다. · 구독 한도 %는 각 AI 프로그램이 알려 주는 경우에만 보이며, 공식 사이트의 숫자와 조금 다를 수 있습니다. · 제미나이는 한도 정보를 주지 않습니다.</div>
+      <div class="unote" style="margin-top:16px"><b>보여줄 수 없는 것</b> · "못 읽음"은 그 AI 프로그램이 해당 한도를 알려 주지 않은 것입니다. · 웹·앱이나 터미널에서 직접 쓴 사용량은 토큰 기록에 들어가지 않습니다(코덱스·제미나이 한도 %에는 반영됨). · 한도 %는 공식 사이트의 숫자와 조금 다를 수 있습니다.</div>
       <div class="modal-foot"><button class="btn" data-act="usage-reset">토큰 기록 지우기</button><div class="right"><button class="btn dark" data-act="close">닫기</button></div></div></div>`;
   };
   openModal('', async (overlay) => {
@@ -949,6 +1000,7 @@ api.onActivity((roomId, a) => {
   S.version = st.version;
   S.update = st.update;
   S.usage = st.usage;
+  S.presets = st.presets;
   S.drafts = {};
   S.auth = await api.authStates();
   S.codeDraft = {};

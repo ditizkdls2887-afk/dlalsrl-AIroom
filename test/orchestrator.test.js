@@ -47,9 +47,12 @@ async function runRoom(mode) {
   console.log(calls.join('\n'));
   console.log(room.messages.map((m) => `${m.role}/${m.provider || ''}: ${m.text.replace(/\n/g, ' | ')}`).join('\n'));
   assert.deepStrictEqual(calls.map((c) => c.split(' ').slice(0, 2).join(' ')), [
-    'gemini 설계', 'claude 만들기', 'codex 검토', 'claude 만들기', 'codex 검토', 'claude 팀장',
+    'agy 설계', 'claude 만들기', 'codex 검토', 'claude 만들기', 'codex 검토', 'claude 팀장',
   ]);
-  assert.ok(calls[0].includes('--approval-mode default'), 'design is read-only');
+  assert.ok(calls[0].includes('--mode plan'), 'design is read-only');
+  assert.ok(calls[0].includes('--output-format stream-json'), 'agy stream-json');
+  assert.ok(calls[0].includes(`--add-dir ${dir}`), 'agy works in the room folder');
+  if (process.platform !== 'win32') assert.ok(calls[0].startsWith('agy 설계 -p <PROMPT>'), 'agy -p 방식');
   assert.ok(calls[1].includes('--permission-mode acceptEdits'), 'build may edit');
   assert.ok(calls[2].includes('--sandbox read-only'), 'review is read-only');
   assert.ok(fs.existsSync(path.join(dir, 'index.html')));
@@ -67,10 +70,37 @@ async function runRoom(mode) {
   assert.deepStrictEqual([xu.input, xu.cached, xu.output], [5000, 4000, 700]);
   assert.deepStrictEqual(xu.limits.map((l) => [l.label, l.usedPercent]), [['5시간', 18], ['주간', 41]]);
   const gu = us.find((u) => u.provider === 'gemini').usage;
-  assert.deepStrictEqual([gu.input, gu.cached, gu.output, gu.limits.length], [2000, 1000, 500, 0]);
+  assert.deepStrictEqual([gu.input, gu.cached, gu.output], [3000, 1000, 500]);
+  const q = await providers.agyQuota({ providers: {} });
+  assert.ok(q.ok);
+  assert.deepStrictEqual(q.limits.map((l) => [l.base, Math.round(l.usedPercent)]), [['5시간', 25], ['주간', 60]]);
+  assert.ok(q.limits[0].resetsAt > Date.now());
   console.log('사용량 확인 통과');
 
+  // 작업 종류 추천
+  const price = recommendRoles(['claude', 'codex', 'gemini'], 'price');
+  assert.deepStrictEqual([price.build.provider, price.review.provider], ['gemini', 'claude']);
+  assert.ok(price.build.instruction.includes('results.md'));
+  assert.strictEqual(price.design.enabled, false);
+  const site1 = recommendRoles(['codex'], 'site');
+  assert.deepStrictEqual([site1.build.provider, site1.review.provider], ['codex', 'codex']);
+  assert.strictEqual(recommendRoles(['claude', 'codex']).build.instruction, '');
+  const prompts = [];
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-preset-'));
+    const room = { name: '사이트', folder: dir, mode: 'team', permission: 'edit', roles: recommendRoles(['claude', 'codex', 'gemini'], 'site'), messages: [] };
+    const settings = { maxReviewRounds: 1, timeoutMinutes: 1, providers: {} };
+    await handleRequest({ room, settings, signal: new AbortController().signal, messages: () => room.messages,
+      post: (m) => { const id = String(room.messages.length); room.messages.push({ id, ...m }); return id; },
+      update: (id, p) => Object.assign(room.messages.find((m) => m.id === id), p), setActivity: () => {},
+      run: (role, provider, opts) => { prompts.push([role, opts.prompt]); return providers.runAgent(provider, opts, settings, {}); } }, '가게 페이지');
+  }
+  const bp = prompts.find((x) => x[0] === 'build')[1];
+  assert.ok(bp.includes('## 이 방에서 이 역할에 주는 추가 지시') && bp.includes('반응형'));
+  assert.ok(prompts.find((x) => x[0] === 'review')[1].includes('360px'));
+  console.log('작업 종류 추천 통과');
+
   const solo = await runRoom('solo');
-  assert.strictEqual(solo.room.messages[1].text, '안녕하세요, gemini입니다.');
+  assert.strictEqual(solo.room.messages[1].text, '안녕하세요, agy입니다.');
   console.log('\n모든 테스트 통과');
 })().catch((e) => { console.error(e); process.exit(1); });

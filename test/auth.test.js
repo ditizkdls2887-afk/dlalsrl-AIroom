@@ -18,7 +18,7 @@ function run(id, onState) {
       seen.push(st);
       onState && onState(st);
       if (st.status !== 'running') resolve({ last: st, seen });
-    }, { timeoutMinutes: 0.5 });
+    }, { timeoutMinutes: 1 });
   });
 }
 
@@ -42,11 +42,9 @@ function run(id, onState) {
   assert.strictEqual(x.last.status, 'success');
   assert.ok(x.seen.some((s) => s.url.startsWith('https://auth.openai.com/')));
 
-  // 제미나이: [Y/n] 에 앱이 답하고, 인증 파일이 생기면 끝
+  // 제미나이(Antigravity): 창을 띄우고 /usage 가 되면 로그인된 것으로 끝냄
   const g = await run('gemini');
   assert.strictEqual(g.last.status, 'success', JSON.stringify(g.last));
-  const gs = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
-  assert.strictEqual(gs.security.auth.selectedType, 'oauth-personal');
 
   // 로그인 확인
   for (const id of ['claude', 'codex', 'gemini']) {

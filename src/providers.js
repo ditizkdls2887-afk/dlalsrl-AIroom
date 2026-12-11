@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const IS_WIN = process.platform === 'win32';
-const { parseUsage, readCodexRolloutLimits } = require('./usage');
+const { parseUsage, readCodexRolloutLimits, parseAgyQuota } = require('./usage');
 
 const PROVIDERS = {
   claude: {
@@ -27,12 +27,15 @@ const PROVIDERS = {
     modelSuggestions: [],
     supportsEffort: true,
   },
+  // 제미나이는 Google 의 Antigravity CLI(agy)로 실행합니다. 방·역할 설정 호환을 위해 id 는 gemini 그대로 둡니다.
   gemini: {
     id: 'gemini',
     label: '제미나이',
+    engine: 'Antigravity CLI',
     color: '#8250e6',
-    defaultCmd: 'gemini',
-    npmPackage: '@google/gemini-cli',
+    defaultCmd: 'agy',
+    npmPackage: null,
+    installUrl: 'https://antigravity.google/',
     modelSuggestions: [],
     supportsEffort: false,
   },
@@ -76,12 +79,13 @@ function killTree(child) {
 function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
   return new Promise((resolve) => {
     let child;
-    const finalArgs = IS_WIN ? args.map(quoteArg) : args;
+    const useShell = IS_WIN && !isDirectExe(cmd);
+    const finalArgs = useShell ? args.map(quoteArg) : args;
     try {
-      child = spawn(IS_WIN ? quoteArg(cmd) : cmd, finalArgs, {
+      child = spawn(useShell ? quoteArg(cmd) : cmd, finalArgs, {
         cwd,
         env: { ...process.env, ...env },
-        shell: IS_WIN,
+        shell: useShell,
         windowsHide: true,
         detached: !IS_WIN,
       });
@@ -147,8 +151,28 @@ function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
 
 function providerCmd(id, settings) {
   const s = (settings.providers && settings.providers[id]) || {};
-  return (s.command && s.command.trim()) || PROVIDERS[id].defaultCmd;
+  const custom = s.command && s.command.trim();
+  if (custom) return custom;
+  if (id === 'gemini') return resolveAgy();
+  return PROVIDERS[id].defaultCmd;
 }
+
+// Antigravity CLI 는 진짜 실행 파일(agy.exe)이라 cmd.exe 를 거치지 않고 바로 실행합니다.
+// 기본 설치 위치(%LOCALAPPDATA%\agy\bin\agy.exe)를 먼저 보고, 없으면 PATH 에서 찾습니다.
+function resolveAgy() {
+  if (IS_WIN) {
+    const local = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
+    if (local && fs.existsSync(local)) return local;
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (!dir) continue;
+      const p = path.join(dir, 'agy.exe');
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return 'agy';
+}
+
+const isDirectExe = (cmd) => IS_WIN && /\.(exe|com)$/i.test(cmd) && path.isAbsolute(cmd);
 
 function extraArgs(id, settings) {
   const s = (settings.providers && settings.providers[id]) || {};
@@ -158,10 +182,12 @@ function extraArgs(id, settings) {
 /**
  * access: 'read'(읽기만) | 'edit'(폴더 안 파일 수정) | 'full'(명령 실행까지 제한 없이)
  */
-function buildInvocation(id, { model, effort, access }, settings, tmpFile) {
+function buildInvocation(id, { model, effort, access, prompt, cwd }, settings, tmpFile) {
   const cmd = providerCmd(id, settings);
   const args = [];
   let parse;
+  let errorOf = null;
+  let stdin = prompt;
   if (id === 'claude') {
     args.push('-p', '--output-format', 'stream-json', '--verbose');
     if (access === 'full') args.push('--dangerously-skip-permissions');
@@ -178,16 +204,23 @@ function buildInvocation(id, { model, effort, access }, settings, tmpFile) {
     args.push('--output-last-message', tmpFile);
     parse = (out) => parseCodex(out, tmpFile);
   } else if (id === 'gemini') {
-    args.push('--output-format', 'json');
-    if (access === 'full') args.push('--yolo');
-    else args.push('--approval-mode', access === 'edit' ? 'auto_edit' : 'default');
-    if (model) args.push('-m', model);
-    args.push('-p', 'Follow the instructions given above.');
-    parse = parseGemini;
+    // Antigravity CLI: agy -p "<지시>" --output-format stream-json
+    // 지시가 너무 길거나 cmd.exe 를 거쳐야 하면 -p 없이 stdin 으로 넘깁니다(이때도 같은 출력 모드).
+    if (canArgPrompt(cmd, prompt)) {
+      args.push('-p', prompt);
+      stdin = '';
+    }
+    args.push('--output-format', 'stream-json');
+    if (cwd) args.push('--add-dir', cwd);
+    if (access === 'full') args.push('--dangerously-skip-permissions');
+    else args.push('--mode', access === 'edit' ? 'accept-edits' : 'plan');
+    if (model) args.push('--model', model);
+    parse = parseAgy;
+    errorOf = agyError;
   }
   args.push(...extraArgs(id, settings));
   if (id === 'codex') args.push('-'); // 프롬프트는 stdin 으로
-  return { cmd, args, parse };
+  return { cmd, args, parse, errorOf, stdin };
 }
 
 function parseClaude(stdout) {
@@ -227,16 +260,59 @@ function parseCodex(stdout, tmpFile) {
   return (last || stdout).trim();
 }
 
-function parseGemini(stdout) {
-  const s = stdout.indexOf('{');
-  const e = stdout.lastIndexOf('}');
-  if (s >= 0 && e > s) {
+// 인자로 지시를 넘겨도 되는지: cmd.exe 를 거치지 않고, 윈도우 명령줄 한도(32767자) 안일 때만
+function canArgPrompt(cmd, prompt) {
+  if (!prompt) return false;
+  if (IS_WIN && !isDirectExe(cmd)) return false;
+  return prompt.length < 20000;
+}
+
+function agyEvents(stdout) {
+  const out = [];
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
     try {
-      const j = JSON.parse(stdout.slice(s, e + 1));
-      if (typeof j.response === 'string') return j.response.trim();
+      out.push(JSON.parse(t));
     } catch { /* JSON 아님 */ }
   }
-  return stdout.trim();
+  return out;
+}
+
+function agyResult(stdout) {
+  const evs = agyEvents(stdout);
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const ev = evs[i];
+    if (ev.event === 'result' && ev.result) return ev.result;
+    if (!ev.event && (ev.status || ev.response != null)) return ev; // json 형식 한 덩어리
+  }
+  return null;
+}
+
+function parseAgy(stdout) {
+  const r = agyResult(stdout);
+  if (r && (r.status === 'SUCCESS' || r.status === 'OK' || !r.status)) {
+    if (r.structured_output && typeof r.structured_output === 'object') return JSON.stringify(r.structured_output, null, 2);
+    if (typeof r.response === 'string' && r.response.trim()) return r.response.trim();
+  }
+  if (r) return '';
+  // result 가 없으면 흘러나온 글을 이어 붙입니다.
+  const text = agyEvents(stdout)
+    .filter((ev) => ev.event === 'step_update' && ev.step_update && typeof ev.step_update.text_delta === 'string')
+    .map((ev) => ev.step_update.text_delta)
+    .join('');
+  return (text || (agyEvents(stdout).length ? '' : stdout)).trim();
+}
+
+function agyError(stdout) {
+  const r = agyResult(stdout);
+  if (!r) return null;
+  if (r.status && r.status !== 'SUCCESS' && r.status !== 'OK') {
+    const e = typeof r.error === 'string' ? r.error : r.error ? JSON.stringify(r.error) : '';
+    return `제미나이(Antigravity) 실패: ${e || r.status}`.slice(0, 800);
+  }
+  if (!r.response && !r.structured_output) return '제미나이(Antigravity)가 빈 답을 냈습니다. 권한이 막혔을 수 있습니다(권한에서 명령 실행 허용을 확인하세요).';
+  return null;
 }
 
 // 로그 창에 보일 한 줄 요약
@@ -268,6 +344,21 @@ function describeLine(id, line) {
       if (ev.type === 'error' || ev.type === 'turn.failed') return `오류: ${JSON.stringify(ev).slice(0, 300)}`;
       return null;
     }
+    if (id === 'gemini') {
+      if (ev.event === 'init') return `■ 시작 ${(ev.init && ev.init.model) || ''}`.trim();
+      if (ev.event === 'step_update' && ev.step_update) {
+        const st = ev.step_update;
+        if (st.step_type === 'tool' && st.state === 'ACTIVE') {
+          const info = st.tool_info || {};
+          const p = info.parameters || {};
+          const target = p.TargetFile || p.AbsolutePath || p.DirectoryPath || p.CommandLine || p.Query || p.Url || '';
+          return `▶ ${info.name || st.tool_name || 'tool'} ${String(target).slice(0, 200)}`;
+        }
+        return null; // 글 조각은 로그에 하나하나 찍지 않습니다.
+      }
+      if (ev.event === 'result') return `■ 끝 (${(ev.result && ev.result.status) || 'done'})`;
+      return null;
+    }
     return t.slice(0, 400);
   } catch {
     return t.slice(0, 400);
@@ -285,12 +376,13 @@ async function runAgent(id, opts, settings, hooks = {}) {
   const startedAt = Date.now();
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const inv = buildInvocation(id, opts, settings, tmpFile);
-  hooks.onLine && hooks.onLine(`$ ${inv.cmd} ${inv.args.join(' ')}`);
+  const shown = inv.args.map((a) => (a === opts.prompt ? '"<지시문>"' : a));
+  hooks.onLine && hooks.onLine(`$ ${inv.cmd} ${shown.join(' ')}`);
   const res = await runProcess({
     cmd: inv.cmd,
     args: inv.args,
     cwd: opts.cwd,
-    stdin: opts.prompt,
+    stdin: inv.stdin,
     onLine: (l, kind) => {
       const d = kind === 'err' ? l.trim() : describeLine(id, l);
       if (d && hooks.onLine) hooks.onLine(d);
@@ -304,6 +396,7 @@ async function runAgent(id, opts, settings, hooks = {}) {
   if (res.aborted) error = '중지했습니다.';
   else if (res.timedOut) error = `시간 제한(${settings.timeoutMinutes || 30}분)을 넘겨 멈췄습니다.`;
   else if (res.error && res.error.code === 'ENOENT') error = `${PROVIDERS[id].label} 프로그램을 찾지 못했습니다. 내 AI에서 설치하세요.`;
+  else if (!text && inv.errorOf && inv.errorOf(res.stdout)) error = inv.errorOf(res.stdout);
   else if (res.code !== 0 && !text) error = (res.stderr || res.stdout || `종료 코드 ${res.code}`).trim().slice(-800);
   let usage = null;
   try {
@@ -347,15 +440,31 @@ async function checkLogin(id, cmd) {
     return fs.existsSync(path.join(home, '.codex', 'auth.json')) ? true : null;
   }
   if (id === 'gemini') {
-    if (process.env.GEMINI_API_KEY) return true;
-    return fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json'));
+    // Antigravity 는 /usage 명령(토큰을 쓰지 않음)이 되면 로그인된 것으로 봅니다.
+    const q = await agyQuota(cmd);
+    if (q.ok) return true;
+    if (/login|log in|sign in|auth|credential|로그인/i.test(q.error || '')) return false;
+    return null;
   }
   return null;
 }
+
+// Antigravity 의 남은 한도: agy -p /usage --output-format json
+let lastAgyQuota = null;
+async function agyQuota(cmdOrSettings) {
+  const cmd = typeof cmdOrSettings === 'string' ? cmdOrSettings : providerCmd('gemini', cmdOrSettings || {});
+  const res = await runProcess({ cmd, args: ['-p', '/usage', '--output-format', 'json'], stdin: '', timeoutMs: 30000 });
+  const q = parseAgyQuota(res.stdout);
+  if (!q.ok && !q.error) q.error = (res.stderr || res.stdout || '').trim().slice(-300) || `종료 코드 ${res.code}`;
+  q.at = Date.now();
+  if (q.ok) lastAgyQuota = q;
+  return q;
+}
+const getLastAgyQuota = () => lastAgyQuota;
 
 async function hasNpm() {
   const res = await runProcess({ cmd: 'npm', args: ['--version'], stdin: '', timeoutMs: 20000 });
   return res.code === 0;
 }
 
-module.exports = { PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+module.exports = { agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

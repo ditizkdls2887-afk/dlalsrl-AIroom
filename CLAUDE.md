@@ -1,0 +1,62 @@
+# AIroom 작업 설명서
+
+이 파일 하나가 설명서입니다. 클로드·코덱스·제미나이(Antigravity) 누구든 이 저장소에서 작업하기 전에 끝까지 읽으세요. `AGENTS.md`, `GEMINI.md`는 이 파일을 가리키기만 합니다. 내용은 여기에만 씁니다.
+
+## 앱 한 줄 요약
+
+AIroom은 윈도우용 Electron 앱입니다. 사용자가 방에 할 일을 적으면 한 AI가 만들고 다른 AI가 검토합니다. 각 회사의 공식 CLI(Claude Code, Codex CLI, Antigravity CLI)를 사용자의 구독 로그인으로 실행합니다. API 키는 쓰지 않습니다.
+
+## 구조
+
+| 파일 | 하는 일 |
+| --- | --- |
+| `main.js` | 창, 방 저장, 작업 실행, 사용량 기록, IPC 처리 |
+| `preload.js` | 화면에 열어 주는 `window.api` 목록 (IPC 이름과 1:1) |
+| `src/providers.js` | AI별 CLI 실행 방식(인자·권한·출력 해석), 설치·로그인 확인 |
+| `src/orchestrator.js` | 팀 흐름(설계 → 만들기 → 검토 → 고치기/재검토 → 팀장)과 역할별 지시문, 역할 추천 |
+| `src/presets.js` | 작업 종류(사이트 만들기, 블로그 자동발행, 최저가 찾기 등)별 추천 AI 순서와 역할별 지시 문장 |
+| `src/usage.js` | CLI 출력에서 토큰·비용·한도(5시간/주간) 읽기 |
+| `src/auth.js` | 창 없이 설치·로그인 진행 (Antigravity 로그인만 자체 창) |
+| `src/updater.js` | 자동 업데이트 (공개 저장소 릴리스 확인) |
+| `src/store.js` | 대화·설정 저장 (`%APPDATA%\AIroom\airoom-data.json`) |
+| `renderer/` | 화면 (`app.js` 한 파일에 그리기·이벤트, `styles.css`, `icons.js`, `markdown.js`) |
+| `test/` | 가짜 CLI(`test/bin`, `test/fake-cli.js`)로 하는 시험. 실제 계정이 필요 없습니다 |
+| `.github/workflows/build-windows.yml` | main 에 올리면 시험 → 버전 0.2.N → 설치 파일 → 공개 저장소 릴리스 |
+
+AI별 실행 방식 (바꿀 때는 `src/providers.js`의 `buildInvocation`):
+
+- 클로드: `claude -p --output-format stream-json --verbose`, 지시는 stdin. 권한: 읽기 `--permission-mode default`(+편집 도구 막기), 수정 `acceptEdits`, 전체 `--dangerously-skip-permissions`.
+- 코덱스: `codex exec --json --sandbox read-only|workspace-write ... -`, 지시는 stdin, 마지막 답은 `--output-last-message` 파일.
+- 제미나이: Antigravity CLI `agy -p "<지시>" --output-format stream-json --add-dir <방 폴더> --mode plan|accept-edits`. 실행 파일은 `%LOCALAPPDATA%\agy\bin\agy.exe`를 먼저 찾고 cmd.exe 없이 바로 실행합니다. 지시가 2만 자를 넘거나 cmd.exe를 거쳐야 하면 `-p` 없이 stdin으로 넘깁니다. 내부 id는 설정 호환을 위해 `gemini` 그대로입니다. 남은 한도는 `agy -p /usage --output-format json`(토큰을 쓰지 않음)으로 읽습니다.
+
+## 규칙
+
+1. **작업 전에 최신본을 받으세요.** `git checkout main && git pull` 후 시작합니다.
+2. **한 번에 AI 하나만 작업합니다.** 다른 AI가 작업 중이면 기다립니다. 끝나면 바로 커밋하고 올립니다.
+3. **바꾼 내용은 아래 작업 일지에 한 줄씩 적습니다.** 형식: `- 날짜 · 누가 · 무엇을` (예: `- 2026-12-12 · 코덱스 · 최저가 찾기 지시 문장 다듬음`).
+4. 올리기 전에 `npm test`가 통과해야 합니다. 시험은 가짜 CLI로 돌아서 계정이 필요 없습니다. CLI 출력 형식을 바꿨다면 `test/fake-cli.js`도 같이 바꿉니다.
+5. main 에 올리면 자동으로 새 버전이 사용자에게 배포됩니다(자동 업데이트). 깨진 채로 올리지 마세요.
+6. 클로드·코덱스 실행 방식(인자, 권한)은 사용자가 요청할 때만 바꿉니다.
+7. 비밀값(토큰, 비밀번호, API 키)을 코드나 문서에 쓰지 않습니다. 릴리스용 토큰은 GitHub Actions 비밀값 `RELEASE_TOKEN`에만 있습니다.
+8. 화면 글은 한국어로, 사용자가 개발자가 아니라는 전제로 씁니다(명령어·영어 용어 최소).
+
+## 작업 방법
+
+```bash
+npm install
+npm start      # 앱 실행
+npm test       # 가짜 CLI로 팀 흐름·로그인·사용량·작업 종류 추천 시험
+```
+
+새 IPC를 추가할 때는 `main.js`(ipcMain.handle) → `preload.js`(api 이름) → `renderer/app.js`(api.이름 호출) 세 곳을 함께 바꿉니다.
+
+## 작업 일지
+
+- 2026-12-11 · 클로드 · 앱 첫 버전: 방, 팀 흐름, 역할, 오피스, 터미널 로그, 권한 확인 카드, 윈도우 설치 파일 자동 빌드
+- 2026-12-11 · 클로드 · 자동 업데이트: 공개 저장소 dlalsrl-AIroom-releases 로 설치 파일 배포, 빌드마다 버전 0.2.N
+- 2026-12-11 · 클로드 · 설치·로그인을 창 없이 진행, 앱 안에 로그인 상태와 코드 입력칸
+- 2026-12-11 · 클로드 · AI별 사용량(토큰·API 환산 비용·한도) 표시
+- 2026-12-12 · 클로드 · 제미나이 실행을 Antigravity CLI(agy -p)로 교체, /usage 로 한도 읽기
+- 2026-12-12 · 클로드 · 사용량을 5시간·주간 두 줄과 초기화 시간으로 정리, 못 읽으면 "못 읽음"
+- 2026-12-12 · 클로드 · 작업 종류별 추천(AI 조합 + 역할별 지시 문장), 역할 창에서 지시 편집
+- 2026-12-12 · 클로드 · 설명서(CLAUDE.md, AGENTS.md, GEMINI.md) 추가, main 으로 합침

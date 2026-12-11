@@ -20,26 +20,22 @@ if (name === 'codex' && args[0] === 'login') {
   setTimeout(() => { console.log('Successfully logged in'); process.exit(0); }, 800);
   return;
 }
-if (name === 'gemini' && args[0] === '-p' && /Reply with OK/.test(args[1] || '')) {
-  process.stdout.write('Opening authentication page in your browser. Do you want to continue? [Y/n]: ');
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (d) => {
-    if (d.trim() !== 'y') process.exit(1);
-    setTimeout(() => {
-      fs.mkdirSync(path.join(os.homedir(), '.gemini'), { recursive: true });
-      fs.writeFileSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'), '{}');
-    }, 600);
-    setTimeout(() => {}, 60000); // 실제처럼 계속 떠 있음
-  });
-  return;
+if (name === 'agy' && args[0] === '-p' && args[1] === '/usage') {
+  console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'Gemini', buckets: [
+    { id: 'gemini-5h', name: 'Gemini Pro', window: '5h', remaining_fraction: 0.75, reset_time: new Date(Date.now() + 4 * 3600e3).toISOString() },
+    { id: 'gemini-weekly', name: 'Gemini Pro', window: 'weekly', remaining_fraction: 0.4, reset_time: new Date(Date.now() + 3 * 86400e3).toISOString() },
+  ] }] } } } }));
+  process.exit(0);
 }
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => (input += d));
 process.stdin.on('end', () => {
+  const pi = args.indexOf('-p');
+  if (!input.trim() && pi >= 0) input = args[pi + 1] || '';
   const role = (input.match(/## 너의 역할: (\S+)/) || [, 'solo'])[1];
   const log = path.join(process.cwd(), 'calls.log');
-  fs.appendFileSync(log, `${name} ${role} ${args.join(' ')}\n`);
+  fs.appendFileSync(log, `${name} ${role} ${args.map((a) => (a === input ? '<PROMPT>' : a)).join(' ')}${pi >= 0 ? '' : ' [stdin]'}\n`);
   let answer;
   if (role === '만들기') {
     if (input.includes('검토 결과')) answer = '휴무일을 넣었습니다.';
@@ -62,7 +58,11 @@ process.stdin.on('end', () => {
     fs.mkdirSync(day, { recursive: true });
     fs.writeFileSync(path.join(day, `rollout-${Date.now()}.jsonl`), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 18, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 7200 }, secondary: { used_percent: 41, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 * 2 } } } }) + '\n');
   } else {
-    console.log(JSON.stringify({ response: answer, stats: { models: { 'gemini-pro': { tokens: { prompt: 3000, candidates: 400, cached: 1000, thoughts: 100, total: 3500 } } } } }));
+    console.log(JSON.stringify({ event: 'init', conversation_id: 'c1', init: { model: 'gemini-3-pro' } }));
+    console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'view_file', parameters: { AbsolutePath: 'index.html' } } } }));
+    console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: answer.slice(0, 3) } }));
+    console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: answer, usage: { input_tokens: 3000, output_tokens: 400, thinking_tokens: 100, cache_read_tokens: 1000, total_tokens: 4500 } } }));
   }
+
 });
 })();

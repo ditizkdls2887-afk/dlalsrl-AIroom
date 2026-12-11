@@ -2,8 +2,8 @@ name: 윈도우 설치 파일 만들기
 
 on:
   push:
-    branches: ['**']
-    paths-ignore: ['README.md', 'docs/**']
+    branches: [main]
+    paths-ignore: ['README.md', 'docs/**', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md']
   workflow_dispatch:
 
 permissions:
