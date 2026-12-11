@@ -667,13 +667,6 @@ function aiModal() {
       } else if (a && a.status === 'error') {
         detail = `<div class="ai-auth err-text">${esc(a.message || '실패했습니다.')}</div>`;
       }
-      if (!running && p) {
-        let warn = '';
-        if (id === 'gemini' && p.warning === 'old-gemini') warn = '<div class="err-text">이 프로그램은 예전 Gemini CLI로 보입니다. 설정 → 고급 → 제미나이 경로에 agy.exe 전체 경로를 넣어 주세요.</div>';
-        else if (id === 'gemini' && p.installed === false) warn = '<div class="muted">agy.exe 를 찾지 못했습니다. Antigravity를 설치했다면 설정 → 고급 → 제미나이 경로에 agy.exe 전체 경로를 넣어 주세요.</div>';
-        else if (id === 'gemini' && p.resolved === false && p.installed) warn = '<div class="muted">agy.exe 의 정확한 위치를 못 찾아 이름(agy)으로 실행합니다. 문제가 있으면 설정 → 고급에 전체 경로를 넣어 주세요.</div>';
-        detail += `<div class="ai-path">실행 프로그램: <code>${esc(p.path || '')}</code>${warn}</div>`;
-      }
       return `<div class="ai-block"><div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${S.info[id].engine ? esc(S.info[id].engine) + ' ' : ''}${esc(p && p.version ? p.version : '')}</span></div>${aiStatusHtml(id)}${btns}</div>${detail}</div>`;
     }).join('');
     m.innerHTML = `<div class="modal" data-stop style="width:620px">
@@ -811,7 +804,7 @@ function settingsModal() {
     <div class="field"><label>새 방 폴더 위치</label><div style="display:flex;gap:8px"><input class="input" id="st-root" placeholder="문서\\AIroom" value="${esc(s.roomsRoot)}"><button class="btn" data-act="st-pick">고르기</button></div></div>
     <details><summary style="cursor:pointer;font-weight:600;margin-bottom:12px">고급: AI 프로그램 경로</summary>
       ${Object.keys(S.info).map((id) => `<div class="field"><label><span class="dot ${id}"></span> ${pName(id)}</label>
-        <input class="input" data-prov="${id}" data-f="command" placeholder="${esc((S.providers[id] && S.providers[id].path) || S.info[id].defaultCmd)} (비워 두면 자동)" value="${esc(s.providers[id]?.command || '')}" style="margin-bottom:6px">
+        <input class="input" data-prov="${id}" data-f="command" placeholder="${S.info[id].defaultCmd}" value="${esc(s.providers[id]?.command || '')}" style="margin-bottom:6px">
         <input class="input" data-prov="${id}" data-f="extraArgs" placeholder="추가 인자 (선택)" value="${esc(s.providers[id]?.extraArgs || '')}"></div>`).join('')}
       <small style="color:var(--sub)">프로그램 이름이 바뀌었거나 다른 곳에 설치했을 때만 바꾸세요.</small>
     </details>

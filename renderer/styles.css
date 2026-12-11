@@ -271,5 +271,3 @@ table.roles td.rname span { display: inline-flex; align-items: center; gap: 8px;
 .ins-grid { display: grid; grid-template-columns: 90px 1fr; gap: 8px 12px; align-items: start; margin-top: 8px; }
 .ins-grid label { padding-top: 10px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 textarea.input.ins { height: auto; min-height: 48px; padding: 8px 10px; resize: vertical; line-height: 1.5; font-size: 14px; }
-.ai-path { margin: -8px 0 14px 19px; font-size: 12.5px; color: var(--sub); word-break: break-all; line-height: 1.6; }
-.ai-path code { font-family: Consolas, monospace; color: var(--text); }
