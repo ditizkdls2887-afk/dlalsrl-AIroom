@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const IS_WIN = process.platform === 'win32';
+const { parseUsage, readCodexRolloutLimits } = require('./usage');
 
 const PROVIDERS = {
   claude: {
@@ -281,6 +282,7 @@ function summarizeInput(input) {
 
 /** AI 한 번 부르기 */
 async function runAgent(id, opts, settings, hooks = {}) {
+  const startedAt = Date.now();
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const inv = buildInvocation(id, opts, settings, tmpFile);
   hooks.onLine && hooks.onLine(`$ ${inv.cmd} ${inv.args.join(' ')}`);
@@ -303,7 +305,16 @@ async function runAgent(id, opts, settings, hooks = {}) {
   else if (res.timedOut) error = `시간 제한(${settings.timeoutMinutes || 30}분)을 넘겨 멈췄습니다.`;
   else if (res.error && res.error.code === 'ENOENT') error = `${PROVIDERS[id].label} 프로그램을 찾지 못했습니다. 내 AI에서 설치하세요.`;
   else if (res.code !== 0 && !text) error = (res.stderr || res.stdout || `종료 코드 ${res.code}`).trim().slice(-800);
-  return { text, error, code: res.code, aborted: !!res.aborted };
+  let usage = null;
+  try {
+    usage = parseUsage(id, res.stdout);
+    if (id === 'codex' && !usage.limits.length) {
+      const r = readCodexRolloutLimits(startedAt - 5000);
+      if (r) usage.limits = r.limits;
+    }
+    usage.durationMs = Date.now() - startedAt;
+  } catch { /* 사용량은 못 읽어도 됩니다 */ }
+  return { text, error, code: res.code, aborted: !!res.aborted, usage };
 }
 
 /** 설치·로그인 여부 확인: --version 이 되면 설치된 것으로 봅니다. */

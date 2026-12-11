@@ -69,7 +69,19 @@ function renderSidebar() {
       const a = S.auth[id];
       const st = a && a.status === 'running' ? (a.kind === 'install' ? '설치 중…' : '로그인 중…')
         : !p ? '찾는 중…' : !p.installed ? '설치 안 됨' : p.loggedIn === false ? '<span class="status-warn">로그인 필요</span>' : `<span class="ok-text">연결됨</span> ${esc(p.version)}`;
-      return `<div class="ai-row"><div class="t"><span class="dot ${id}"></span>${pName(id)}</div><div class="s">${st}</div></div>`;
+      const ready = p && p.installed && p.loggedIn !== false && !(a && a.status === 'running');
+      const u = S.usage && S.usage.byProvider[id];
+      const lims = u && u.limits ? u.limits.items.filter((x) => typeof x.usedPercent === 'number') : [];
+      const top = lims.length ? Math.max(...lims.map((x) => x.usedPercent)) : null;
+      let sub = st;
+      if (ready) {
+        const parts = [];
+        if (lims.length) parts.push(lims.map((x) => `${x.label} ${fmtPct(x.usedPercent)}${x.resetsAt ? ` · ${fmtReset(x.resetsAt)}` : ''}`).join('<br>'));
+        else if (u && u.limits && u.limits.items.some((x) => x.status)) parts.push(u.limits.items.map((x) => `${x.label} ${limitStatus(x.status)}`).join(' · '));
+        parts.push(`오늘 ${fmtTok(u ? u.today.input + u.today.output : 0)} 토큰`);
+        sub = parts.join('<br>');
+      }
+      return `<div class="ai-row" data-act="usage" title="사용량 자세히"><div class="t"><span class="dot ${id}"></span>${pName(id)}${top != null ? ` <span class="pct">${fmtPct(top)}</span>` : ''}</div><div class="s">${sub}</div></div>`;
     })
     .join('');
   el.innerHTML = `
@@ -84,7 +96,7 @@ function renderSidebar() {
     <div class="side-new hide-collapsed"><button class="btn block" data-act="new-room">${icon('plus', 16)} 새 방</button></div>
     <div class="rooms hide-collapsed">${rooms}</div>
     <div class="side-divider hide-collapsed"><button data-act="toggle-ai">${icon(S.aiOpen ? 'chevDown' : 'chevUp', 16)}</button></div>
-    ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></div>${ai}</div>` : ''}
+    ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><span style="display:flex;gap:6px"><button class="btn small" data-act="usage">사용량</button><button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></span></div>${ai}</div>` : ''}
   `;
 }
 
@@ -95,6 +107,43 @@ function updateText() {
   if (u.status === 'latest') return '최신 버전';
   if (u.status === 'error') return '업데이트 확인 실패';
   return '';
+}
+
+function fmtTok(n) {
+  n = n || 0;
+  if (n >= 1e8) return (n / 1e8).toFixed(1).replace(/\.0$/, '') + '억';
+  if (n >= 1e4) return (n / 1e4).toFixed(1).replace(/\.0$/, '') + '만';
+  return n.toLocaleString('ko-KR');
+}
+const fmtPct = (v) => `${Math.round(v)}%`;
+function fmtUsd(v) {
+  return v < 0.01 ? '$0.01 미만' : '$' + v.toFixed(2);
+}
+function fmtReset(ms) {
+  const d = ms - Date.now();
+  if (d <= 0) return '초기화됨';
+  const h = Math.floor(d / 3600000);
+  const m = Math.floor((d % 3600000) / 60000);
+  if (h >= 24) return `${Math.floor(h / 24)}일 ${h % 24}시간 후 초기화`;
+  if (h > 0) return `${h}시간 ${m}분 후 초기화`;
+  return `${m}분 후 초기화`;
+}
+function fmtAgo(ms) {
+  const d = Date.now() - ms;
+  if (d < 60000) return '방금';
+  if (d < 3600000) return `${Math.floor(d / 60000)}분 전`;
+  if (d < 86400000) return `${Math.floor(d / 3600000)}시간 전`;
+  return `${Math.floor(d / 86400000)}일 전`;
+}
+function limitStatus(st) {
+  return { allowed: '여유 있음', allowed_warning: '한도 가까움', rejected: '한도 도달' }[st] || st || '';
+}
+function usageLine(u) {
+  const parts = [`입력 ${fmtTok(u.input)}`, `출력 ${fmtTok(u.output)}`];
+  if (u.cached) parts.push(`캐시 ${fmtTok(u.cached)}`);
+  let t = parts.join(' · ') + ' 토큰';
+  if (typeof u.costUsd === 'number') t += ` · API 환산 ${fmtUsd(u.costUsd)}`;
+  return t;
 }
 
 /* ---------------- main ---------------- */
@@ -202,7 +251,7 @@ function renderMessages() {
       const who = m.role === 'system' ? '<b>AIroom</b>' : `<span class="dot ${m.provider}"></span><b>${pName(m.provider)}</b>`;
       return `<div class="msg">
         <div class="msg-meta">${who}<span class="role">${icon(ROLE_ICON[m.role] || 'chat', 15)} ${ROLE_LABEL[m.role] || ''}</span></div>
-        <div class="bubble ${m.error ? 'error' : ''}">${body}</div>${live}</div>`;
+        <div class="bubble ${m.error ? 'error' : ''}">${body}</div>${live}${m.usage && !m.pending ? `<div class="msg-usage">${usageLine(m.usage)}</div>` : ''}</div>`;
     })
     .join('');
   if (atBottom || S.forceScroll) box.scrollTop = box.scrollHeight;
@@ -633,6 +682,63 @@ function aiModal() {
   });
 }
 
+const USAGE_LIMITS_NOTE = {
+  claude: '구독 한도 %는 클로드가 작업 중 한도 정보를 보내 줄 때만 보입니다. 비용은 API 요금으로 환산한 참고값이며, 구독에서 따로 청구되지 않습니다.',
+  codex: '한도 %는 코덱스가 이 컴퓨터에 남긴 실행 기록의 마지막 값입니다(앱 밖에서 쓴 것 포함). 비용 정보는 주지 않습니다.',
+  gemini: '제미나이는 한도나 남은 횟수, 비용 정보를 주지 않습니다. 토큰만 보입니다.',
+};
+
+function usageModal() {
+  const draw = (m) => {
+    const U = S.usage || { byProvider: {}, rooms: [], recent: [] };
+    const cards = Object.keys(S.info).map((id) => {
+      const u = U.byProvider[id] || { today: {}, week: {}, all: {} };
+      const lim = u.limits;
+      const limHtml = lim && lim.items.length
+        ? lim.items.map((x) => `<div class="lim"><span>${esc(x.label)}</span>${typeof x.usedPercent === 'number'
+            ? `<div class="bar"><i style="width:${Math.min(100, x.usedPercent)}%"></i></div><b>${fmtPct(x.usedPercent)}</b>`
+            : `<b>${esc(limitStatus(x.status))}</b>`}<small>${x.resetsAt ? fmtReset(x.resetsAt) : ''}</small></div>`).join('') + `<small class="muted">${fmtAgo(lim.at)} 기준</small>`
+        : '<div class="muted">한도 정보 없음</div>';
+      const row = (label, t) => `<tr><td>${label}</td><td>${fmtTok(t.input || 0)}</td><td>${fmtTok(t.output || 0)}</td><td>${fmtTok(t.cached || 0)}</td><td>${t.runs || 0}</td>${id === 'claude' ? `<td>${t.hasCost ? fmtUsd(t.costUsd) : '-'}</td>` : ''}</tr>`;
+      return `<div class="ucard"><div class="uhead"><span class="dot ${id}"></span>${pName(id)}</div>
+        <div class="usec">구독 한도</div>${limHtml}
+        <div class="usec">이 앱에서 쓴 토큰</div>
+        <table class="utab"><tr><th></th><th>입력</th><th>출력</th><th>캐시</th><th>작업</th>${id === 'claude' ? '<th>API 환산</th>' : ''}</tr>
+        ${row('오늘', u.today)}${row('7일', u.week)}${row('전체', u.all)}</table>
+        <div class="unote">${USAGE_LIMITS_NOTE[id]}</div></div>`;
+    }).join('');
+    const rooms = U.rooms.length
+      ? `<table class="utab wide"><tr><th>방</th>${Object.keys(S.info).map((id) => `<th><span class="dot ${id}"></span> ${pName(id)}</th>`).join('')}</tr>
+        ${U.rooms.map((r) => `<tr><td>${esc(r.roomName)}</td>${Object.keys(S.info).map((id) => { const b = r.byProvider[id]; return `<td>${b ? `${fmtTok(b.input + b.output)} 토큰 · ${b.runs}회${b.hasCost ? ` · ${fmtUsd(b.costUsd)}` : ''}` : '-'}</td>`; }).join('')}</tr>`).join('')}</table>`
+      : '<div class="muted">아직 기록이 없습니다.</div>';
+    const recent = U.recent.length
+      ? `<table class="utab wide"><tr><th>때</th><th>방</th><th>AI</th><th>역할</th><th>입력</th><th>출력</th><th>시간</th></tr>
+        ${U.recent.map((r) => `<tr><td>${fmtAgo(r.ts)}</td><td>${esc(r.roomName)}</td><td><span class="dot ${r.provider}"></span> ${pName(r.provider)}</td><td>${ROLE_LABEL[r.role] || r.role}</td><td>${fmtTok(r.input)}</td><td>${fmtTok(r.output)}</td><td>${Math.round((r.durationMs || 0) / 1000)}초</td></tr>`).join('')}</table>`
+      : '<div class="muted">아직 기록이 없습니다.</div>';
+    m.innerHTML = `<div class="modal wide" data-stop>
+      <div class="modal-head"><h2>사용량</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+      <div class="ucards">${cards}</div>
+      <h3 class="uh3">방별</h3>${rooms}
+      <h3 class="uh3">최근 작업</h3>${recent}
+      <div class="unote" style="margin-top:16px"><b>보여줄 수 없는 것</b> · 클로드·제미나이의 웹·앱이나 터미널에서 직접 쓴 사용량은 토큰 기록에 들어가지 않습니다. · 구독 한도 %는 각 AI 프로그램이 알려 주는 경우에만 보이며, 공식 사이트의 숫자와 조금 다를 수 있습니다. · 제미나이는 한도 정보를 주지 않습니다.</div>
+      <div class="modal-foot"><button class="btn" data-act="usage-reset">토큰 기록 지우기</button><div class="right"><button class="btn dark" data-act="close">닫기</button></div></div></div>`;
+  };
+  openModal('', async (overlay) => {
+    draw(overlay);
+    S.redrawUsage = () => draw(overlay);
+    S.usage = await api.getUsage();
+    draw(overlay);
+    overlay.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-act="usage-reset"]');
+      if (!t) return;
+      if (!window.confirm('이 앱의 토큰 기록을 지울까요? 한도 정보는 남습니다.')) return;
+      S.usage = await api.resetUsage();
+      draw(overlay);
+      renderSidebar();
+    });
+  });
+}
+
 function settingsModal() {
   const s = JSON.parse(JSON.stringify(S.settings));
   openModal(`<div class="modal" data-stop>
@@ -744,6 +850,7 @@ document.addEventListener('click', async (e) => {
     case 'settings': settingsModal(); break;
     case 'help': helpModal(false); break;
     case 'ai-manage': aiModal(); break;
+    case 'usage': usageModal(); break;
     case 'check-update':
       if (S.update && S.update.status === 'dev') { toast('개발 모드에서는 업데이트를 확인하지 않습니다.'); break; }
       S.update = await api.checkUpdate();
@@ -808,6 +915,11 @@ api.onAuth((st) => {
   renderSidebar();
   if (S.redrawAi && $('#modal-root .ai-list')) S.redrawAi();
 });
+api.onUsage((u) => {
+  S.usage = u;
+  renderSidebar();
+  if (S.redrawUsage && $('#modal-root .ucards')) S.redrawUsage();
+});
 api.onLog((roomId, entry) => appendLog(roomId, entry));
 api.onProviders((p) => {
   S.providers = p;
@@ -836,6 +948,7 @@ api.onActivity((roomId, a) => {
   S.activity = st.activity;
   S.version = st.version;
   S.update = st.update;
+  S.usage = st.usage;
   S.drafts = {};
   S.auth = await api.authStates();
   S.codeDraft = {};

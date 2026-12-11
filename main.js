@@ -4,6 +4,7 @@ const fs = require('fs');
 const { Store } = require('./src/store');
 const providers = require('./src/providers');
 const auth = require('./src/auth');
+const { readCodexRolloutLimits } = require('./src/usage');
 const { handleRequest, recommendRoles } = require('./src/orchestrator');
 const { setupUpdater, checkForUpdates, installUpdate, updateState } = require('./src/updater');
 
@@ -49,6 +50,7 @@ function publicState() {
     version: app.getVersion(),
     firstRun: store.data.firstRun,
     update: updateState(),
+    usage: usageSummary(),
   };
 }
 
@@ -89,10 +91,93 @@ function sampleRoom() {
   return room;
 }
 
+/* ---------- 사용량 ---------- */
+function usageData() {
+  store.data.usage = store.data.usage || [];
+  store.data.limits = store.data.limits || {};
+  return store.data;
+}
+
+function recordUsage(room, { role, provider, usage, msgId }) {
+  const d = usageData();
+  const rec = {
+    ts: Date.now(),
+    roomId: room.id,
+    roomName: room.name,
+    role,
+    provider,
+    input: usage.input || 0,
+    output: usage.output || 0,
+    cached: usage.cached || 0,
+    costUsd: typeof usage.costUsd === 'number' ? usage.costUsd : null,
+    durationMs: usage.durationMs || 0,
+  };
+  d.usage.push(rec);
+  if (d.usage.length > 5000) d.usage.splice(0, d.usage.length - 5000);
+  if (usage.limits && usage.limits.length) d.limits[provider] = { items: usage.limits, at: Date.now(), source: 'run' };
+  const msg = room.messages.find((m) => m.id === msgId);
+  if (msg) msg.usage = { input: rec.input, output: rec.output, cached: rec.cached, costUsd: rec.costUsd };
+  store.save();
+  send('usage', usageSummary());
+}
+
+function sumRecs(recs) {
+  const t = { input: 0, output: 0, cached: 0, costUsd: 0, hasCost: false, runs: 0 };
+  for (const r of recs) {
+    t.input += r.input;
+    t.output += r.output;
+    t.cached += r.cached;
+    if (typeof r.costUsd === 'number') { t.costUsd += r.costUsd; t.hasCost = true; }
+    t.runs++;
+  }
+  return t;
+}
+
+function usageSummary() {
+  const d = usageData();
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+  const byProvider = {};
+  for (const id of providers.PROVIDER_IDS) {
+    const recs = d.usage.filter((r) => r.provider === id);
+    byProvider[id] = {
+      today: sumRecs(recs.filter((r) => r.ts >= startOfDay.getTime())),
+      week: sumRecs(recs.filter((r) => r.ts >= weekAgo)),
+      all: sumRecs(recs),
+      limits: d.limits[id] || null,
+    };
+  }
+  const rooms = {};
+  for (const r of d.usage) {
+    const k = r.roomId;
+    rooms[k] = rooms[k] || { roomId: k, roomName: r.roomName, byProvider: {} };
+    rooms[k].roomName = (store.room(k) || {}).name || r.roomName;
+    const bp = (rooms[k].byProvider[r.provider] = rooms[k].byProvider[r.provider] || { input: 0, output: 0, cached: 0, costUsd: 0, hasCost: false, runs: 0 });
+    bp.input += r.input; bp.output += r.output; bp.cached += r.cached; bp.runs++;
+    if (typeof r.costUsd === 'number') { bp.costUsd += r.costUsd; bp.hasCost = true; }
+  }
+  return { byProvider, rooms: Object.values(rooms), recent: d.usage.slice(-40).reverse(), since: d.usage.length ? d.usage[0].ts : null };
+}
+
+// 앱 밖에서 쓴 코덱스 한도 %도 코덱스 실행 기록에서 읽어 둡니다.
+function refreshCodexLimits() {
+  try {
+    const r = readCodexRolloutLimits(0);
+    const d = usageData();
+    if (r && (!d.limits.codex || r.at > d.limits.codex.at)) {
+      d.limits.codex = { items: r.limits, at: r.at, source: 'rollout' };
+      store.save();
+    }
+  } catch { /* 없음 */ }
+}
+
 async function refreshProviders() {
+  refreshCodexLimits();
   const results = await Promise.all(providers.PROVIDER_IDS.map((id) => providers.detect(id, store.data.settings)));
   providerStatus = Object.fromEntries(results.map((r) => [r.id, r]));
   send('providers', providerStatus);
+  send('usage', usageSummary());
   return providerStatus;
 }
 
@@ -139,6 +224,7 @@ async function runRoom(roomId, text) {
       activity.set(roomId, a);
       send('activity', roomId, a);
     },
+    recordUsage: (info) => recordUsage(room, info),
     run: (role, provider, opts) =>
       providers.runAgent(provider, opts, store.data.settings, {
         signal: ctrl.signal,
@@ -200,6 +286,17 @@ function createWindow() {
 function registerIpc() {
   ipcMain.handle('state', () => publicState());
   ipcMain.handle('detect', () => refreshProviders());
+  ipcMain.handle('usage:get', () => {
+    refreshCodexLimits();
+    return usageSummary();
+  });
+  ipcMain.handle('usage:reset', () => {
+    store.data.usage = [];
+    store.save();
+    const s = usageSummary();
+    send('usage', s);
+    return s;
+  });
   ipcMain.handle('recommend', () => recommendRoles(availableProviders()));
 
   ipcMain.handle('room:create', (_e, opts) => {

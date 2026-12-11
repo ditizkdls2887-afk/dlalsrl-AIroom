@@ -4,6 +4,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 process.env.PATH = path.join(__dirname, 'bin') + path.delimiter + process.env.PATH;
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-uhome-'));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
 const providers = require('../src/providers');
 const { handleRequest, recommendRoles, parseVerdict } = require('../src/orchestrator');
 
@@ -15,7 +18,9 @@ assert.notStrictEqual(r1.build.provider, r1.review.provider);
 assert.strictEqual(recommendRoles(['claude']).review.provider, 'claude');
 assert.strictEqual(recommendRoles(['codex', 'gemini']).build.provider, 'codex');
 
+let usages = [];
 async function runRoom(mode) {
+  usages = [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-test-'));
   const room = { name: '테스트', folder: dir, mode, soloProvider: 'gemini', permission: 'edit', roles: recommendRoles(['claude', 'codex', 'gemini']), messages: [] };
   room.roles.design.enabled = true;
@@ -26,11 +31,12 @@ async function runRoom(mode) {
     post: (m) => { const id = String(room.messages.length); room.messages.push({ id, ...m }); return id; },
     update: (id, p) => Object.assign(room.messages.find((m) => m.id === id), p),
     setActivity: () => {},
+    recordUsage: (u) => usages.push(u),
     run: (role, provider, opts) => providers.runAgent(provider, opts, settings, {}),
   };
   room.messages.push({ role: 'user', text: '가게 페이지를 만들어 주세요' });
   await handleRequest(ctx, '가게 페이지를 만들어 주세요');
-  return { room, calls: fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n'), dir };
+  return { room, usages, calls: fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n'), dir };
 }
 
 (async () => {
@@ -49,6 +55,20 @@ async function runRoom(mode) {
   assert.ok(fs.existsSync(path.join(dir, 'index.html')));
   assert.ok(room.messages.every((m) => !m.pending && !m.error));
   assert.strictEqual(room.messages[room.messages.length - 1].role, 'lead');
+
+  // 사용량
+  const { usages: us } = { usages };
+  assert.strictEqual(us.length, 6);
+  const cu = us.find((u) => u.provider === 'claude').usage;
+  assert.deepStrictEqual([cu.input, cu.cached, cu.output, cu.costUsd], [1500, 5000, 800, 0.0421]);
+  assert.strictEqual(cu.limits[0].label, '5시간');
+  assert.strictEqual(Math.round(cu.limits[0].usedPercent), 32);
+  const xu = us.find((u) => u.provider === 'codex').usage;
+  assert.deepStrictEqual([xu.input, xu.cached, xu.output], [5000, 4000, 700]);
+  assert.deepStrictEqual(xu.limits.map((l) => [l.label, l.usedPercent]), [['5시간', 18], ['주간', 41]]);
+  const gu = us.find((u) => u.provider === 'gemini').usage;
+  assert.deepStrictEqual([gu.input, gu.cached, gu.output, gu.limits.length], [2000, 1000, 500, 0]);
+  console.log('사용량 확인 통과');
 
   const solo = await runRoom('solo');
   assert.strictEqual(solo.room.messages[1].text, '안녕하세요, gemini입니다.');

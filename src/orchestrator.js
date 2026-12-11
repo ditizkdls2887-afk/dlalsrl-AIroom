@@ -157,6 +157,7 @@ async function handleRequest(ctx, request) {
       cwd: room.folder,
     });
     ctx.setActivity(role, 'idle');
+    if (res.usage && ctx.recordUsage) ctx.recordUsage({ role, provider: cfg.provider, usage: res.usage, msgId });
     if (res.error && !res.text) {
       ctx.update(msgId, { pending: false, error: true, text: res.error });
       return { ...res, msgId, failed: true };

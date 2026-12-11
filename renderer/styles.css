@@ -240,3 +240,23 @@ table.roles td.rname span { display: inline-flex; align-items: center; gap: 8px;
 .status-warn { color: var(--warn); font-size: 14px; }
 .spin { width: 13px; height: 13px; border: 2px solid var(--line-strong); border-top-color: var(--text); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.ai-row { cursor: pointer; border-radius: 8px; margin: 0 -8px; padding: 6px 8px; }
+.ai-row:hover { background: var(--hover); }
+.ai-row .pct { font-weight: 700; margin-left: 2px; }
+.msg-usage { color: var(--sub); font-size: 12px; margin: 6px 0 0 4px; }
+.ucards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.ucard { border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.uhead { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.usec { font-size: 13px; color: var(--sub); margin-top: 6px; font-weight: 600; }
+.lim { display: grid; grid-template-columns: 70px 1fr 44px; align-items: center; gap: 8px; font-size: 14px; }
+.lim small { grid-column: 2 / 4; color: var(--sub); font-size: 12px; margin-top: -4px; }
+.bar { height: 8px; background: var(--hover); border-radius: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--text); border-radius: 8px; }
+.muted { color: var(--sub); font-size: 13px; }
+.utab { width: 100%; border-collapse: collapse; font-size: 13px; }
+.utab th { color: var(--sub); font-weight: 500; text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.utab td { text-align: right; padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.utab th:first-child, .utab td:first-child { text-align: left; }
+.utab.wide th, .utab.wide td { text-align: left; }
+.unote { color: var(--sub); font-size: 12.5px; line-height: 1.6; }
+.uh3 { margin: 22px 0 8px; font-size: 17px; }

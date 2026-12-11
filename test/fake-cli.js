@@ -51,13 +51,18 @@ process.stdin.on('end', () => {
   else answer = `안녕하세요, ${name}입니다.`;
   if (name === 'claude') {
     console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'index.html' } }] } }));
-    console.log(JSON.stringify({ type: 'result', subtype: 'success', result: answer }));
+    console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.32, resetsAt: Math.floor(Date.now() / 1000) + 3 * 3600 } }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', result: answer, total_cost_usd: 0.0421, usage: { input_tokens: 1200, cache_creation_input_tokens: 300, cache_read_input_tokens: 5000, output_tokens: 800 } }));
   } else if (name === 'codex') {
     const i = args.indexOf('--output-last-message');
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'ls' } }));
+    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 9000, cached_input_tokens: 4000, output_tokens: 700 } }));
     fs.writeFileSync(args[i + 1], answer);
+    const day = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions', '2026', '12', '11');
+    fs.mkdirSync(day, { recursive: true });
+    fs.writeFileSync(path.join(day, `rollout-${Date.now()}.jsonl`), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 18, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 7200 }, secondary: { used_percent: 41, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 * 2 } } } }) + '\n');
   } else {
-    console.log(JSON.stringify({ response: answer, stats: {} }));
+    console.log(JSON.stringify({ response: answer, stats: { models: { 'gemini-pro': { tokens: { prompt: 3000, candidates: 400, cached: 1000, thoughts: 100, total: 3500 } } } } }));
   }
 });
 })();
