@@ -15,5 +15,7 @@ contextBridge.exposeInMainWorld('airoom', {
   connectStatus: () => ipcRenderer.invoke('connect:status'),
   connect: (id) => ipcRenderer.invoke('connect:run', id),
   onConnectLog: (fn) => ipcRenderer.on('connect:log', (_e, ev) => fn(ev)),
+  getUsage: () => ipcRenderer.invoke('usage:get'),
+  getLocalUsage: () => ipcRenderer.invoke('usage:local'),
   onEvent: (fn) => ipcRenderer.on('job:event', (_e, ev) => fn(ev)),
 });

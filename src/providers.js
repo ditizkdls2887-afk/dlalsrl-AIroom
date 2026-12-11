@@ -22,12 +22,19 @@ const DEFAULT_CLI = {
   gemini: { make: 'gemini --skip-trust --approval-mode auto_edit', review: 'gemini --skip-trust --approval-mode plan' },
 };
 
+// 토큰 수 추정: 한글은 글자당 약 1토큰, 그 밖의 글자는 4글자당 약 1토큰.
+function estimateTokens(text) {
+  const t = String(text || '');
+  const hangul = (t.match(/[\uac00-\ud7a3]/g) || []).length;
+  return Math.ceil(hangul + (t.length - hangul) / 4);
+}
+
 class StopError extends Error {
   constructor() { super('사용자가 중지했습니다.'); this.stopped = true; }
 }
 
 // ---------- API 방식 ----------
-async function callClaudeApi({ key, model, system, prompt, onText, signal }) {
+async function callClaudeApi({ key, model, system, prompt, onText, onUsage, signal }) {
   const Anthropic = require('@anthropic-ai/sdk');
   const Client = Anthropic.default || Anthropic.Anthropic || Anthropic;
   const client = new Client({ apiKey: key });
@@ -45,11 +52,15 @@ async function callClaudeApi({ key, model, system, prompt, onText, signal }) {
   const stream = client.beta.messages.stream(params, { signal });
   stream.on('text', (t) => onText(t));
   const msg = await stream.finalMessage();
+  if (msg.usage) {
+    const u = msg.usage;
+    onUsage({ input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), output: u.output_tokens || 0, exact: true });
+  }
   if (msg.stop_reason === 'refusal') throw new Error('클로드가 이 요청을 거절했습니다.');
   return msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
 
-async function callOpenAiApi({ key, model, system, prompt, onText, signal }) {
+async function callOpenAiApi({ key, model, system, prompt, onText, onUsage, signal }) {
   const OpenAI = require('openai');
   const Client = OpenAI.default || OpenAI.OpenAI || OpenAI;
   const client = new Client({ apiKey: key });
@@ -57,6 +68,7 @@ async function callOpenAiApi({ key, model, system, prompt, onText, signal }) {
     {
       model: model || AGENTS.codex.defaultModel,
       stream: true,
+      stream_options: { include_usage: true },
       messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
     },
     { signal }
@@ -65,11 +77,12 @@ async function callOpenAiApi({ key, model, system, prompt, onText, signal }) {
   for await (const chunk of stream) {
     const t = chunk.choices?.[0]?.delta?.content || '';
     if (t) { out += t; onText(t); }
+    if (chunk.usage) onUsage({ input: chunk.usage.prompt_tokens || 0, output: chunk.usage.completion_tokens || 0, exact: true });
   }
   return out;
 }
 
-async function callGeminiApi({ key, model, system, prompt, onText, signal }) {
+async function callGeminiApi({ key, model, system, prompt, onText, onUsage, signal }) {
   const { GoogleGenAI } = require('@google/genai');
   const ai = new GoogleGenAI({ apiKey: key });
   const stream = await ai.models.generateContentStream({
@@ -78,10 +91,13 @@ async function callGeminiApi({ key, model, system, prompt, onText, signal }) {
     config: { systemInstruction: system, abortSignal: signal },
   });
   let out = '';
+  let meta = null;
   for await (const chunk of stream) {
     const t = chunk.text || '';
     if (t) { out += t; onText(t); }
+    if (chunk.usageMetadata) meta = chunk.usageMetadata;
   }
+  if (meta) onUsage({ input: meta.promptTokenCount || 0, output: (meta.candidatesTokenCount || 0) + (meta.thoughtsTokenCount || 0), exact: true });
   return out;
 }
 
@@ -138,24 +154,30 @@ function callCli({ command, system, prompt, cwd, onText, signal }) {
 }
 
 // ---------- 공통 진입점 ----------
-async function runAgent({ agentId, role, settings, getKey, system, prompt, cwd, onText, signal }) {
+async function runAgent({ agentId, role, settings, getKey, system, prompt, cwd, onText, onUsage = () => {}, signal }) {
   const conf = settings.agents[agentId];
   if (!conf) throw new Error(`알 수 없는 AI: ${agentId}`);
   if (conf.mode === 'cli') {
     const command = (role === 'make' ? conf.cliMake : conf.cliReview) || DEFAULT_CLI[agentId][role];
-    return callCli({ command, system, prompt, cwd, onText, signal });
+    const text = await callCli({ command, system, prompt, cwd, onText, signal });
+    onUsage({ input: estimateTokens(system) + estimateTokens(prompt), output: estimateTokens(text), exact: false });
+    return text;
   }
   const key = getKey(agentId);
   if (!key) throw new Error(`${AGENTS[agentId].label} API 키가 없습니다. 설정에서 키를 넣거나 CLI 방식으로 바꾸세요.`);
-  const args = { key, model: conf.model, system, prompt, onText, signal };
+  let got = false;
+  const args = { key, model: conf.model, system, prompt, onText, signal, onUsage: (u) => { got = true; onUsage(u); } };
   try {
-    if (agentId === 'claude') return await callClaudeApi(args);
-    if (agentId === 'codex') return await callOpenAiApi(args);
-    return await callGeminiApi(args);
+    let text;
+    if (agentId === 'claude') text = await callClaudeApi(args);
+    else if (agentId === 'codex') text = await callOpenAiApi(args);
+    else text = await callGeminiApi(args);
+    if (!got) onUsage({ input: estimateTokens(system) + estimateTokens(prompt), output: estimateTokens(text), exact: false });
+    return text;
   } catch (e) {
     if (signal && signal.aborted) throw new StopError();
     throw new Error(`${AGENTS[agentId].label} API 오류: ${e.message || e}`);
   }
 }
 
-module.exports = { AGENTS, DEFAULT_CLI, runAgent, StopError };
+module.exports = { AGENTS, DEFAULT_CLI, runAgent, StopError, estimateTokens };

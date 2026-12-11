@@ -20,6 +20,10 @@
     <button id="newJob" class="btn primary wide">＋ 새 작업</button>
     <div class="side-title">작업 기록</div>
     <ul id="history" class="history"></ul>
+    <div id="miniUsage" class="mini-usage" title="눌러서 자세히 보기">
+      <div class="mini-head"><span>오늘 사용량</span><span class="mini-more">자세히 ›</span></div>
+      <div id="miniBars"></div>
+    </div>
     <button id="openSettings" class="btn ghost wide">⚙ 설정</button>
     <div id="version" class="version"></div>
   </aside>
@@ -75,6 +79,26 @@
       <p class="muted">쓰고 싶은 AI의 <b>[계정 연결]</b>을 누르세요. 필요한 프로그램을 자동으로 설치하고 로그인 창을 엽니다. 평소 쓰는 계정(클로드·ChatGPT·구글)으로 로그인만 하면 끝! 키는 필요 없어요.</p>
       <div id="agentForms"></div>
       <div class="sheet-foot"><button id="saveSettings" class="btn primary">저장</button></div>
+    </div>
+  </div>
+
+  <div id="usage" class="modal hidden">
+    <div class="sheet wide-sheet">
+      <div class="sheet-head">
+        <h2>📊 사용량</h2>
+        <div style="display:flex;gap:8px"><button id="refreshUsage" class="btn ghost small">새로고침</button><button id="closeUsage" class="btn ghost small">닫기</button></div>
+      </div>
+      <h3 class="u-title">구독 한도 <span class="muted">— 지금 얼마나 썼나요?</span></h3>
+      <div id="limitCards" class="limit-cards"></div>
+      <div class="u-title-row">
+        <h3 class="u-title">AIroom에서 쓴 양</h3>
+        <div class="seg" id="rangeSeg"><button data-range="today" class="on">오늘</button><button data-range="7">7일</button><button data-range="30">30일</button></div>
+      </div>
+      <div class="legend"><span><i class="lg-in"></i>보낸 양(요청)</span><span><i class="lg-out"></i>받은 양(답변)</span></div>
+      <div id="agentBars"></div>
+      <h3 class="u-title">최근 7일</h3>
+      <div id="dayBars"></div>
+      <p class="muted small-print">토큰은 AI가 글을 세는 단위예요. 계정 로그인(CLI) 방식은 글자 수로 추정한 값(≈)이고, API 키 방식은 실제 값입니다. 구독 한도는 각 AI 회사 정책에 따라 다르며, 표시된 '추정'은 참고용이에요.</p>
     </div>
   </div>
 

@@ -4,6 +4,7 @@ const store = require('./store');
 const { runJob } = require('./workflow');
 const { AGENTS, DEFAULT_CLI } = require('./providers');
 const connector = require('./connect');
+const usage = require('./usage');
 
 let win;
 let current = null; // { controller, record }
@@ -73,6 +74,12 @@ ipcMain.handle('connect:run', async (_e, id) => {
   return s;
 });
 
+ipcMain.handle('usage:get', async () => {
+  const records = store.listUsage();
+  return { records, limits: await usage.limits(records) };
+});
+ipcMain.handle('usage:local', () => store.listUsage());
+
 ipcMain.handle('job:stop', () => { if (current) current.controller.abort(); return true; });
 
 ipcMain.handle('job:start', async (_e, input) => {
@@ -106,6 +113,14 @@ ipcMain.handle('job:start', async (_e, input) => {
     const s = record.steps.find((x) => x.id === ev.id);
     if (ev.type === 'step-end' && s) Object.assign(s, { text: ev.text, verdict: ev.verdict, ms: ev.ms, status: 'done' });
     if (ev.type === 'step-error' && s) Object.assign(s, { error: ev.error, status: ev.stopped ? 'stopped' : 'error' });
+    if ((ev.type === 'step-end' || ev.type === 'step-error') && s) {
+      const u = ev.usage || {};
+      store.addUsage({
+        t: Date.now(), agentId: s.agentId, role: s.role, mode: u.mode || settings.agents[s.agentId].mode,
+        ms: ev.ms || 0, input: u.input || 0, output: u.output || 0, exact: Boolean(u.exact), ok: ev.type === 'step-end',
+      });
+      send({ type: 'usage-changed' });
+    }
     send(ev);
   };
 

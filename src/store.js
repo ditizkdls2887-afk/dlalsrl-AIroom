@@ -69,4 +69,13 @@ function saveJob(job) {
 }
 function deleteJob(id) { writeJson('jobs.json', listJobs().filter((j) => j.id !== id)); }
 
-module.exports = { getSettings, saveSettings, getKey, setKey, keyStatus, listJobs, saveJob, deleteJob };
+function listUsage() { return readJson('usage.json', []); }
+function addUsage(rec) {
+  const cutoff = Date.now() - 60 * 24 * 3600 * 1000;
+  const list = listUsage().filter((r) => r.t >= cutoff);
+  list.push(rec);
+  writeJson('usage.json', list);
+}
+
+module.exports = {
+  listUsage, addUsage, getSettings, saveSettings, getKey, setKey, keyStatus, listJobs, saveJob, deleteJob };

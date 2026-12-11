@@ -1,7 +1,7 @@
 {
   "name": "airoom",
   "productName": "AIroom",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "클로드·코덱스(ChatGPT)·제미나이가 함께 일하는 나만의 AI 작업실 — 하나가 만들고, 다른 하나가 검토합니다.",
   "main": "src/main.js",
   "author": "dlalsrl",
@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/providers.js && node --check src/workflow.js && node --check src/store.js && node --check src/connect.js && node --check src/renderer/room.js && node --check src/renderer/app.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/providers.js && node --check src/workflow.js && node --check src/store.js && node --check src/connect.js && node --check src/usage.js && node --check src/renderer/room.js && node --check src/renderer/app.js",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {

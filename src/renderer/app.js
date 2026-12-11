@@ -384,6 +384,171 @@ function applyRoomVisibility() {
 }
 $('#roomToggle').addEventListener('click', () => { settings.showRoom = !settings.showRoom; applyRoomVisibility(); persist(); });
 
+
+// ---------- 사용량 ----------
+const DAY = 24 * 3600 * 1000;
+let usageRange = 'today';
+let usageData = null;
+function fmtTok(n) {
+  n = Math.round(n || 0);
+  if (n < 1000) return `${n}`;
+  if (n < 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}천`;
+  if (n < 1e8) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}만`;
+  return `${(n / 1e8).toFixed(1)}억`;
+}
+function fmtDur(ms) {
+  const m = Math.round(ms / 60000);
+  if (ms < 60000) return `${Math.round(ms / 1000)}초`;
+  if (m < 60) return `${m}분`;
+  return `${Math.floor(m / 60)}시간 ${m % 60}분`;
+}
+function fmtUntil(t) {
+  const ms = t - Date.now();
+  if (ms <= 0) return '곧';
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `${m}분 뒤`;
+  if (m < 60 * 24) return `${Math.floor(m / 60)}시간 ${m % 60}분 뒤`;
+  return `${Math.round(m / 60 / 24)}일 뒤`;
+}
+function fmtAgo(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return '방금';
+  if (m < 60) return `${m}분 전`;
+  if (m < 60 * 24) return `${Math.floor(m / 60)}시간 전`;
+  return `${Math.round(m / 60 / 24)}일 전`;
+}
+const startOfDay = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+function sumBy(records, from) {
+  const out = {};
+  for (const id of Object.keys(info.agents)) out[id] = { calls: 0, ms: 0, input: 0, output: 0, est: false };
+  for (const r of records) {
+    if (r.t < from || !out[r.agentId]) continue;
+    const o = out[r.agentId];
+    o.calls++; o.ms += r.ms; o.input += r.input; o.output += r.output;
+    if (!r.exact) o.est = true;
+  }
+  return out;
+}
+// 막대가 0에서부터 채워지게: 먼저 0으로 그린 뒤 다음 프레임에 목표 너비 적용
+function animateFills(root) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    root.querySelectorAll('[data-w]').forEach((el, i) => { el.style.transitionDelay = `${Math.min(i, 12) * 60}ms`; el.style.width = `${el.dataset.w}%`; });
+  }));
+}
+function limitColor(id, pct) { return pct >= 90 ? 'var(--bad)' : pct >= 70 ? 'var(--warn)' : COLORS[id]; }
+
+async function renderMiniUsage(liveAgent) {
+  const records = await airoom.getLocalUsage();
+  const today = sumBy(records, startOfDay());
+  const ids = Object.keys(info.agents);
+  const max = Math.max(1, ...ids.map((id) => today[id].input + today[id].output));
+  const box = $('#miniBars');
+  if (!box.children.length) {
+    box.innerHTML = ids.map((id) => `
+      <div class="mini-row" data-id="${id}"><span>${label(id)}</span>
+        <div class="track"><div class="fill" style="background:${COLORS[id]}"></div></div><span class="num">0</span></div>`).join('');
+  }
+  requestAnimationFrame(() => ids.forEach((id) => {
+    const row = box.querySelector(`[data-id="${id}"]`);
+    const tot = today[id].input + today[id].output;
+    row.querySelector('.fill').style.width = `${Math.max((tot / max) * 100, id === liveAgent ? 8 : 0)}%`;
+    row.querySelector('.fill').classList.toggle('live', id === liveAgent);
+    row.querySelector('.num').textContent = (today[id].est && tot ? '≈' : '') + fmtTok(tot);
+    row.title = `오늘 ${today[id].calls}회 · ${fmtDur(today[id].ms)} · 약 ${fmtTok(tot)} 토큰`;
+  }));
+}
+
+function renderLimits() {
+  const L = usageData.limits;
+  $('#limitCards').innerHTML = Object.keys(info.agents).map((id) => {
+    const head = (tag) => `<h4><span class="avatar" style="width:20px;height:20px;font-size:11px;border-radius:6px">${INITIAL[id]}</span>${label(id)} ${tag}</h4>`;
+    if (settings.agents[id].mode === 'api') {
+      return `<div class="limit-card" style="--c:${COLORS[id]}">${head('')}<div class="empty-note">API 키 방식이라 구독 한도가 없어요. 쓴 만큼 요금이 나갑니다.</div></div>`;
+    }
+    const l = L[id] || {};
+    if (!l.available) return `<div class="limit-card" style="--c:${COLORS[id]}">${head('')}<div class="empty-note">${esc(l.reason || '아직 정보가 없어요.')}</div></div>`;
+    const bar = (title, pct, right, sub) => `
+      <div class="lim-row"><div class="lim-top"><span>${title}</span><b>${right}</b></div>
+        <div class="track"><div class="fill" data-w="${pct}" style="background:${limitColor(id, pct)}"></div></div>
+        ${sub ? `<div class="lim-sub">${sub}</div>` : ''}</div>`;
+    if (id === 'codex') {
+      const name = (m) => (m === 300 ? '5시간 한도' : m >= 10000 && m <= 10100 ? '주간 한도' : m % 1440 === 0 ? `${m / 1440}일 한도` : `${Math.round(m / 60)}시간 한도`);
+      return `<div class="limit-card" style="--c:${COLORS[id]}">${head('<span class="tag exact">실제 값</span>')}
+        ${l.windows.map((w) => bar(name(w.minutes), w.percent, `${Math.round(w.percent)}%`, w.resetsAt ? `${fmtUntil(w.resetsAt)} 초기화` : '')).join('')}
+        <div class="lim-sub">마지막 기록: ${fmtAgo(l.updatedAt)}</div></div>`;
+    }
+    if (id === 'claude') {
+      const pct = l.percent == null ? 0 : l.percent;
+      return `<div class="limit-card" style="--c:${COLORS[id]}">${head('<span class="tag est">추정</span>')}
+        ${bar('최근 5시간', pct, l.percent == null ? fmtTok(l.current) : `${pct}%`,
+          `${fmtTok(l.current)} 토큰${l.peak ? ` · 평소 최대(${fmtTok(l.peak)}) 대비` : ''}${l.resetsAt ? ` · ${fmtUntil(l.resetsAt)} 새로 시작` : ''}`)}
+        <div class="lim-sub">최근 7일 합계 ${fmtTok(l.week)} 토큰 (AIroom 밖에서 쓴 클로드 코드 포함)</div></div>`;
+    }
+    return `<div class="limit-card" style="--c:${COLORS[id]}">${head('<span class="tag est">추정</span>')}
+      ${bar('오늘 요청', l.percent, `${l.calls} / ${l.limit.toLocaleString()}회`, '무료 계정 하루 한도 기준 (AIroom에서 보낸 요청만 셈)')}</div>`;
+  }).join('');
+  animateFills($('#limitCards'));
+}
+
+function renderLocalUsage() {
+  const recs = usageData.records;
+  const from = usageRange === 'today' ? startOfDay() : startOfDay() - (Number(usageRange) - 1) * DAY;
+  const sums = sumBy(recs, from);
+  const ids = Object.keys(info.agents);
+  const max = Math.max(1, ...ids.map((id) => sums[id].input + sums[id].output));
+  $('#agentBars').innerHTML = ids.map((id) => {
+    const s = sums[id];
+    const tot = s.input + s.output;
+    return `<div class="agent-row"><div class="who"><i style="background:${COLORS[id]}"></i>${label(id)}</div>
+      <div><div class="stack" title="보낸 양 ${fmtTok(s.input)} · 받은 양 ${fmtTok(s.output)}">
+        <div class="seg-in" data-w="${(s.input / max) * 100}" style="background:${COLORS[id]};opacity:.45"></div>
+        <div class="seg-out" data-w="${(s.output / max) * 100}" style="background:${COLORS[id]}"></div></div>
+      <div class="meta">${s.calls ? `${s.calls}회 사용 · 작업 시간 ${fmtDur(s.ms)} · ${s.est ? '약 ' : ''}${fmtTok(tot)} 토큰` : '사용 기록 없음'}</div></div></div>`;
+  }).join('');
+  // 최근 7일
+  const days = Array.from({ length: 7 }, (_, i) => startOfDay() - (6 - i) * DAY);
+  const per = days.map((d) => sumBy(recs.filter((r) => r.t < d + DAY), d));
+  const dmax = Math.max(1, ...per.map((p) => ids.reduce((a, id) => a + p[id].input + p[id].output, 0)));
+  const wd = ['일', '월', '화', '수', '목', '금', '토'];
+  $('#dayBars').innerHTML = days.map((d, i) => {
+    const p = per[i];
+    const tot = ids.reduce((a, id) => a + p[id].input + p[id].output, 0);
+    const dt = new Date(d);
+    return `<div class="day-row ${i === 6 ? 'today' : ''}"><span class="d">${dt.getMonth() + 1}/${dt.getDate()} (${wd[dt.getDay()]})</span>
+      <div class="stack" title="${ids.map((id) => `${label(id)} ${fmtTok(p[id].input + p[id].output)}`).join(' · ')}">
+        ${ids.map((id) => `<div class="seg-out" data-w="${((p[id].input + p[id].output) / dmax) * 100}" style="background:${COLORS[id]}"></div>`).join('')}</div>
+      <span class="num">${tot ? fmtTok(tot) : '-'}</span></div>`;
+  }).join('');
+  animateFills($('#agentBars'));
+  animateFills($('#dayBars'));
+}
+
+async function openUsage() {
+  $('#usage').classList.remove('hidden');
+  $('#limitCards').innerHTML = Object.keys(info.agents).map((id) => `<div class="limit-card" style="--c:${COLORS[id]}"><div class="empty-note">불러오는 중…</div></div>`).join('');
+  usageData = await airoom.getUsage();
+  renderLimits();
+  renderLocalUsage();
+}
+$('#miniUsage').addEventListener('click', openUsage);
+$('#closeUsage').addEventListener('click', () => $('#usage').classList.add('hidden'));
+$('#refreshUsage').addEventListener('click', openUsage);
+$('#rangeSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  usageRange = b.dataset.range;
+  $('#rangeSeg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  if (usageData) renderLocalUsage();
+});
+let liveUsageAgent = null;
+airoom.onEvent((ev) => {
+  if (ev.type === 'step-start') { liveUsageAgent = ev.agentId; renderMiniUsage(liveUsageAgent); }
+  if (ev.type === 'usage-changed') {
+    renderMiniUsage(null);
+    if (!$('#usage').classList.contains('hidden')) airoom.getUsage().then((d) => { usageData = d; renderLimits(); renderLocalUsage(); });
+  }
+  if (ev.type === 'job-saved') renderMiniUsage(null);
+});
+
 // ---------- 시작 ----------
 (async () => {
   info = await airoom.info();
@@ -392,7 +557,7 @@ $('#roomToggle').addEventListener('click', () => { settings.showRoom = !settings
   $('#version').textContent = `v${info.version}`;
   Room.init($('#room'), Object.fromEntries(Object.keys(info.agents).map((id) => [id, label(id)])));
   applyRoomVisibility();
-  renderTeam(); renderFolder(); renderHistory();
+  renderTeam(); renderFolder(); renderHistory(); renderMiniUsage(null);
   await refreshConn(false);
   const anyReady = Object.keys(info.agents).some((id) => isReady(id));
   if (!anyReady) setTimeout(() => { toast('먼저 쓰고 싶은 AI의 [계정 연결]을 눌러 주세요'); openSettings(); }, 300);

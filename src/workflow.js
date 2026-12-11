@@ -1,5 +1,5 @@
 // 작성 → 검토 → 수정 반복 흐름.
-const { AGENTS, runAgent } = require('./providers');
+const { AGENTS, runAgent, estimateTokens } = require('./providers');
 
 const APPROVED = '[[APPROVED]]';
 const CHANGES = '[[CHANGES]]';
@@ -47,16 +47,20 @@ async function runJob(job, { settings, getKey, signal, emit }) {
     const id = `s${++stepNo}`;
     emit({ type: 'step-start', id, agentId, role, round, label: AGENTS[agentId].label });
     const started = Date.now();
+    let usage = null;
+    const mode = settings.agents[agentId].mode;
     try {
       const text = await runAgent({
         agentId, role, settings, getKey, system, prompt, cwd, signal,
         onText: (t) => emit({ type: 'step-text', id, text: t }),
+        onUsage: (u) => { usage = u; },
       });
       const verdict = role === 'review' ? verdictOf(text) : undefined;
-      emit({ type: 'step-end', id, text, verdict, ms: Date.now() - started });
+      emit({ type: 'step-end', id, text, verdict, ms: Date.now() - started, usage: { ...(usage || {}), mode } });
       return { text, verdict };
     } catch (e) {
-      emit({ type: 'step-error', id, error: e.message, stopped: Boolean(e.stopped) });
+      const est = { input: estimateTokens(system) + estimateTokens(prompt), output: 0, exact: false, mode };
+      emit({ type: 'step-error', id, error: e.message, stopped: Boolean(e.stopped), ms: Date.now() - started, usage: est });
       throw e;
     }
   };
