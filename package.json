@@ -46,10 +46,21 @@
       "createStartMenuShortcut": true,
       "shortcutName": "AIroom",
       "artifactName": "AIroom-Setup.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ditizkdls2887-afk",
+        "repo": "dlalsrl-AIroom-releases",
+        "releaseType": "release"
+      }
+    ]
   },
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

@@ -4,6 +4,7 @@ const fs = require('fs');
 const { Store } = require('./src/store');
 const providers = require('./src/providers');
 const { handleRequest, recommendRoles } = require('./src/orchestrator');
+const { setupUpdater, checkForUpdates, installUpdate, updateState } = require('./src/updater');
 
 let win;
 let store;
@@ -46,6 +47,7 @@ function publicState() {
     activity: Object.fromEntries(activity),
     version: app.getVersion(),
     firstRun: store.data.firstRun,
+    update: updateState(),
   };
 }
 
@@ -278,6 +280,12 @@ function registerIpc() {
     store.data.firstRun = false;
     store.save();
   });
+  ipcMain.handle('update:check', () => checkForUpdates(true));
+  ipcMain.handle('update:install', () => {
+    for (const c of jobs.values()) c.abort();
+    if (store) store.flush();
+    installUpdate();
+  });
   ipcMain.handle('openExternal', (_e, url) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
   });
@@ -307,6 +315,7 @@ if (!gotLock) {
     registerIpc();
     createWindow();
     refreshProviders();
+    setupUpdater((st) => send('update', st));
   });
   app.on('before-quit', () => {
     for (const c of jobs.values()) c.abort();

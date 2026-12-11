@@ -3,15 +3,15 @@ name: 윈도우 설치 파일 만들기
 on:
   push:
     branches: ['**']
-    paths-ignore: ['README.md']
+    paths-ignore: ['README.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: build-windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-windows
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -31,26 +31,27 @@ jobs:
         shell: bash
         run: npm test
 
-      - name: 설치 파일(.exe) 만들기
-        run: npx electron-builder --win nsis --x64 --publish never
+      # 빌드마다 버전을 자동으로 올립니다: 0.2.<실행 번호>
+      - name: 버전 정하기
+        id: ver
+        shell: bash
+        run: |
+          VERSION="0.2.${{ github.run_number }}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # 설치 파일과 업데이트 정보(latest.yml)만 공개 저장소 릴리스로 올립니다. 코드는 올리지 않습니다.
+      - name: 설치 파일 만들고 공개 저장소에 올리기
+        run: npx electron-builder --win nsis --x64 --publish always
         env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
       - name: 실행 기록에 첨부
         uses: actions/upload-artifact@v4
         with:
-          name: AIroom-Setup
-          path: dist/AIroom-Setup.exe
+          name: AIroom-Setup-${{ steps.ver.outputs.version }}
+          path: |
+            dist/AIroom-Setup.exe
+            dist/latest.yml
           if-no-files-found: error
-
-      - name: 릴리스에 올리기 (최신 다운로드 링크)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: AIroom 빌드 ${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          make_latest: true
-          files: dist/AIroom-Setup.exe
-          body: |
-            윈도우용 AIroom 설치 파일입니다. 아래 **AIroom-Setup.exe** 를 받아 실행하세요.
-            커밋: ${{ github.sha }}

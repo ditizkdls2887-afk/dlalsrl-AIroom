@@ -77,12 +77,22 @@ function renderSidebar() {
       <button class="iconbtn hide-collapsed" data-act="settings" title="설정">${icon('gear', 20)}</button>
       <button class="iconbtn hide-collapsed" data-act="help" title="도움말">${icon('help', 20)}</button>
     </div>
-    <div class="version hide-collapsed">v${esc(S.version)} <button class="iconbtn" style="width:24px;height:24px" data-act="detect" title="AI 다시 찾기">${icon('refresh', 15)}</button></div>
+    <div class="version hide-collapsed">v${esc(S.version)} <button class="iconbtn" style="width:24px;height:24px" data-act="check-update" title="업데이트 확인">${icon('refresh', 15)}</button><span class="upd-text">${updateText()}</span></div>
+    ${S.update && S.update.status === 'ready' ? `<div class="update-card hide-collapsed"><div><b>새 버전 v${esc(S.update.version)}</b>을 받아 두었습니다.</div><button class="btn dark block" data-act="install-update">${icon('refresh', 16)} 다시 시작하면 업데이트</button><small>지금 누르지 않아도 앱을 끌 때 설치됩니다.</small></div>` : ''}
     <div class="side-new hide-collapsed"><button class="btn block" data-act="new-room">${icon('plus', 16)} 새 방</button></div>
     <div class="rooms hide-collapsed">${rooms}</div>
     <div class="side-divider hide-collapsed"><button data-act="toggle-ai">${icon(S.aiOpen ? 'chevDown' : 'chevUp', 16)}</button></div>
     ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></div>${ai}</div>` : ''}
   `;
+}
+
+function updateText() {
+  const u = S.update || {};
+  if (u.status === 'checking') return '업데이트 확인 중…';
+  if (u.status === 'downloading') return `새 버전 받는 중 ${u.percent || 0}%`;
+  if (u.status === 'latest') return '최신 버전';
+  if (u.status === 'error') return '업데이트 확인 실패';
+  return '';
 }
 
 /* ---------------- main ---------------- */
@@ -685,6 +695,16 @@ document.addEventListener('click', async (e) => {
     case 'settings': settingsModal(); break;
     case 'help': helpModal(false); break;
     case 'ai-manage': aiModal(); break;
+    case 'check-update':
+      if (S.update && S.update.status === 'dev') { toast('개발 모드에서는 업데이트를 확인하지 않습니다.'); break; }
+      S.update = await api.checkUpdate();
+      renderSidebar();
+      if (S.update.status === 'error') toast('업데이트를 확인하지 못했습니다. 인터넷 연결을 확인하세요.');
+      break;
+    case 'install-update':
+      if (S.running.size && !window.confirm('일하는 중인 방이 있습니다. 멈추고 다시 시작할까요?')) break;
+      api.installUpdate();
+      break;
     case 'detect': toast('AI를 다시 찾는 중…'); S.providers = await api.detect(); renderSidebar(); toast('다시 찾았습니다.'); break;
     case 'edit-title': S.editingTitle = true; renderMain(); break;
     case 'save-title': saveTitle(); break;
@@ -721,6 +741,12 @@ api.onRoom((room) => {
     if (!$('#main .main-head h1') || $('#main .main-head h1').textContent !== room.name) if (!S.editingTitle) renderMain();
   }
 });
+api.onUpdate((u) => {
+  const was = S.update && S.update.status;
+  S.update = u;
+  renderSidebar();
+  if (u.status === 'ready' && was !== 'ready') toast(`새 버전 v${u.version}을 받았습니다. 다시 시작하면 업데이트됩니다.`, 6000);
+});
 api.onLog((roomId, entry) => appendLog(roomId, entry));
 api.onProviders((p) => {
   S.providers = p;
@@ -748,6 +774,7 @@ api.onActivity((roomId, a) => {
   S.running = new Set(st.running);
   S.activity = st.activity;
   S.version = st.version;
+  S.update = st.update;
   S.drafts = {};
   S.currentId = S.rooms[0] && S.rooms[0].id;
   applyTheme();

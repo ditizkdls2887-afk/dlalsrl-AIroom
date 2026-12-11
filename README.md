@@ -5,17 +5,19 @@
 <p align="center"><b>한 번 말하면, 한 AI가 만들고 다른 AI가 검토합니다.</b><br>
 구독 중인 클로드, ChatGPT(코덱스), 제미나이를 한 팀으로 묶는 윈도우용 앱입니다.</p>
 
-<p align="center"><a href="../../releases/latest/download/AIroom-Setup.exe"><b>⬇ 윈도우용 받기 (AIroom-Setup.exe)</b></a></p>
+<p align="center"><a href="https://github.com/ditizkdls2887-afk/dlalsrl-AIroom-releases/releases/latest/download/AIroom-Setup.exe"><b>⬇ 윈도우용 받기 (AIroom-Setup.exe)</b></a></p>
 
 <p align="center"><img src="docs/screenshot.png" alt="팀 방: 클로드가 만들고 코덱스가 검토한다"></p>
 
 ## 설치
 
-1. 위의 **윈도우용 받기**를 누르거나, 저장소의 [Releases](../../releases/latest)에서 `AIroom-Setup.exe`를 받습니다.
+1. 위의 **윈도우용 받기**를 누르거나, 공개 저장소 [dlalsrl-AIroom-releases](https://github.com/ditizkdls2887-afk/dlalsrl-AIroom-releases/releases/latest)에서 `AIroom-Setup.exe`를 받습니다.
 2. 실행합니다. 서명이 없는 파일이라 "Windows의 PC 보호"가 뜰 수 있습니다. **추가 정보 → 실행**을 누르세요.
 3. 설치가 끝나면 바탕화면의 **AIroom**을 엽니다.
 
-설치 파일은 이 저장소에 코드를 올릴 때마다 GitHub Actions가 자동으로 새로 만듭니다(`.github/workflows/build-windows.yml`). 받는 주소는 바뀌지 않으므로 새 버전이 필요하면 같은 주소에서 다시 받아 덮어 설치하면 됩니다. 대화 기록은 그대로 남습니다.
+이 저장소에 코드를 올릴 때마다 GitHub Actions가 버전을 올려(0.2.N) 설치 파일을 만들고, 설치 파일과 업데이트 정보만 공개 저장소 릴리스에 올립니다(`.github/workflows/build-windows.yml`, 비밀값 `RELEASE_TOKEN` 사용). 코드는 공개 저장소에 올라가지 않습니다.
+
+**자동 업데이트**: 앱이 켜질 때(그리고 4시간마다) 새 버전을 확인해 받아 둡니다. 다 받으면 왼쪽 위에 **다시 시작하면 업데이트** 버튼이 나옵니다. 누르지 않아도 앱을 끌 때 설치됩니다. 대화 기록은 그대로 남습니다.
 
 ## AI 연결
 
