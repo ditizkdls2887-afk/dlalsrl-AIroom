@@ -14,8 +14,6 @@ const PROVIDERS = {
     color: '#d9622f',
     defaultCmd: 'claude',
     npmPackage: '@anthropic-ai/claude-code',
-    loginCommand: 'claude',
-    loginHint: '창이 열리면 /login 을 입력하고 구독 계정으로 로그인한 뒤 창을 닫으세요.',
     modelSuggestions: ['opus', 'sonnet', 'haiku'],
     supportsEffort: false,
   },
@@ -25,8 +23,6 @@ const PROVIDERS = {
     color: '#346eea',
     defaultCmd: 'codex',
     npmPackage: '@openai/codex',
-    loginCommand: 'codex login',
-    loginHint: '인터넷 창이 열리면 ChatGPT 계정으로 로그인하세요.',
     modelSuggestions: [],
     supportsEffort: true,
   },
@@ -36,8 +32,6 @@ const PROVIDERS = {
     color: '#8250e6',
     defaultCmd: 'gemini',
     npmPackage: '@google/gemini-cli',
-    loginCommand: 'gemini',
-    loginHint: '창이 열리면 Google 계정으로 로그인을 고르고, 끝나면 창을 닫으세요.',
     modelSuggestions: [],
     supportsEffort: false,
   },
@@ -319,43 +313,33 @@ async function detect(id, settings) {
   const out = (res.stdout || '').trim().split(/\r?\n/)[0];
   const installed = res.code === 0;
   let loggedIn = null;
-  if (installed) loggedIn = checkLogin(id);
+  if (installed) loggedIn = await checkLogin(id, cmd);
   return { id, installed, version: installed ? out.slice(0, 60) : '', loggedIn };
 }
 
-// 로그인 흔적(인증 파일)이 있는지 봅니다. 확실하지 않으면 null.
-function checkLogin(id) {
+// 로그인했는지 확인합니다: true / false / null(알 수 없음)
+async function checkLogin(id, cmd) {
   const home = os.homedir();
-  const candidates = {
-    claude: [path.join(home, '.claude', '.credentials.json'), path.join(home, '.claude.json')],
-    codex: [path.join(home, '.codex', 'auth.json')],
-    gemini: [path.join(home, '.gemini', 'oauth_creds.json'), path.join(home, '.gemini', 'google_accounts.json')],
-  }[id];
-  if (!candidates) return null;
-  return candidates.some((p) => fs.existsSync(p)) ? true : null;
-}
-
-/** 새 콘솔 창에서 명령 실행 (설치·로그인용) */
-function openConsole(command, cwd) {
-  if (IS_WIN) {
-    const child = spawn('cmd.exe', ['/c', 'start', '"AIroom"', 'cmd.exe', '/k', `"${command}"`], {
-      cwd: cwd || os.homedir(),
-      detached: true,
-      windowsVerbatimArguments: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    return true;
+  if (id === 'claude') {
+    const r = await runProcess({ cmd, args: ['auth', 'status'], stdin: '', timeoutMs: 20000 });
+    try {
+      const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'), r.stdout.lastIndexOf('}') + 1));
+      return !!j.loggedIn;
+    } catch {
+      return fs.existsSync(path.join(home, '.claude', '.credentials.json')) ? true : null;
+    }
   }
-  if (process.platform === 'darwin') {
-    const esc = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    exec(`osascript -e 'tell application "Terminal" to do script "${esc}"'`);
-    return true;
+  if (id === 'codex') {
+    const r = await runProcess({ cmd, args: ['login', 'status'], stdin: '', timeoutMs: 20000 });
+    if (r.code === 0) return true;
+    if (/not logged in/i.test(r.stdout + r.stderr)) return false;
+    return fs.existsSync(path.join(home, '.codex', 'auth.json')) ? true : null;
   }
-  const child = spawn('x-terminal-emulator', ['-e', `bash -lc "${command}; exec bash"`], { detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
-  return true;
+  if (id === 'gemini') {
+    if (process.env.GEMINI_API_KEY) return true;
+    return fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json'));
+  }
+  return null;
 }
 
 async function hasNpm() {
@@ -363,4 +347,4 @@ async function hasNpm() {
   return res.code === 0;
 }
 
-module.exports = { PROVIDERS, PROVIDER_IDS, runAgent, detect, openConsole, hasNpm, splitArgs, quoteArg, killTree };
+module.exports = { PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

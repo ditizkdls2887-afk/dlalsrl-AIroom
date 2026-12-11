@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { Store } = require('./src/store');
 const providers = require('./src/providers');
+const auth = require('./src/auth');
 const { handleRequest, recommendRoles } = require('./src/orchestrator');
 const { setupUpdater, checkForUpdates, installUpdate, updateState } = require('./src/updater');
 
@@ -253,21 +254,37 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
 
+  // 설치·로그인은 창 없이 뒤에서 진행하고, 상태는 'auth' 이벤트로 화면에 알립니다.
+  const onAuth = (st) => {
+    send('auth', st);
+    if (st.status === 'success') refreshProviders();
+  };
   ipcMain.handle('provider:install', async (_e, id) => {
-    const info = providers.PROVIDERS[id];
     if (!(await providers.hasNpm())) {
       shell.openExternal('https://nodejs.org/ko/download');
       return { ok: false, reason: 'node' };
     }
-    providers.openConsole(`npm install -g ${info.npmPackage} && echo. && echo 설치가 끝났습니다. 이 창을 닫고 AIroom 에서 [다시 찾기]를 누르세요.`);
+    auth.start(id, 'install', store.data.settings, onAuth);
     return { ok: true };
   });
   ipcMain.handle('provider:login', (_e, id) => {
-    const info = providers.PROVIDERS[id];
-    const cmd = (store.data.settings.providers[id] || {}).command || info.defaultCmd;
-    const login = info.loginCommand.replace(info.defaultCmd, cmd);
-    providers.openConsole(login);
-    return { ok: true, hint: info.loginHint };
+    auth.start(id, 'login', store.data.settings, onAuth);
+    return { ok: true };
+  });
+  ipcMain.handle('provider:loginInput', (_e, id, text) => {
+    const ok = auth.input(id, text);
+    const st = auth.states()[id];
+    if (st) send('auth', st);
+    return ok;
+  });
+  ipcMain.handle('provider:cancel', (_e, id) => {
+    auth.cancel(id);
+    send('auth', { id, status: 'cancelled' });
+    return true;
+  });
+  ipcMain.handle('provider:authStates', () => auth.states());
+  ipcMain.handle('openUrl', (_e, url) => {
+    if (/^https:\/\//.test(url)) shell.openExternal(url);
   });
 
   ipcMain.handle('settings:save', (_e, s) => {
@@ -319,6 +336,7 @@ if (!gotLock) {
   });
   app.on('before-quit', () => {
     for (const c of jobs.values()) c.abort();
+    auth.cancelAll();
     if (store) store.flush();
   });
   app.on('window-all-closed', () => app.quit());

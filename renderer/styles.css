@@ -230,3 +230,13 @@ table.roles td.rname span { display: inline-flex; align-items: center; gap: 8px;
 .upd-text { font-size: 12.5px; margin-left: 2px; }
 .update-card { margin: 0 16px 12px; padding: 12px 14px; border: 1px solid var(--card-line); background: var(--card); border-radius: 10px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; }
 .update-card small { color: var(--sub); font-size: 12px; }
+.ai-block { border-top: 1px solid var(--line); }
+.ai-block:last-child { border-bottom: 1px solid var(--line); }
+.ai-list .ai-block .ai-item { border: 0; }
+.ai-auth { margin: -6px 0 16px 19px; padding: 12px 14px; background: var(--side); border-radius: 10px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
+.ai-auth a { color: var(--codex); font-size: 13px; }
+.code-row { display: flex; gap: 8px; }
+.status-run { color: var(--text); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+.status-warn { color: var(--warn); font-size: 14px; }
+.spin { width: 13px; height: 13px; border: 2px solid var(--line-strong); border-top-color: var(--text); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }

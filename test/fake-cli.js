@@ -1,9 +1,38 @@
 // 테스트용 가짜 AI CLI: 실제 계정 없이 팀 흐름을 확인합니다.
 const fs = require('fs');
+(function main() {
 const path = require('path');
 const name = process.argv[2];
 const args = process.argv.slice(3);
 if (args.includes('--version')) { console.log(`${name} 9.9.9 (fake)`); process.exit(0); }
+const os = require('os');
+// 로그인 흉내
+if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+if (name === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log('Logged in using ChatGPT'); process.exit(0); }
+if (name === 'claude' && args[0] === 'auth' && args[1] === 'login') {
+  process.stdout.write('Opening browser to sign in…\nIf the browser didn\'t open, visit:\nhttps://claude.ai/oauth/authorize?code=true&x=1\nPaste code here if prompted > ');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => { if (d.trim() === 'good-code') { console.log('\nLogin successful.'); process.exit(0); } else { console.log('\nInvalid code'); process.exit(1); } });
+  return;
+}
+if (name === 'codex' && args[0] === 'login') {
+  console.log('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.openai.com/oauth/authorize?response_type=code');
+  setTimeout(() => { console.log('Successfully logged in'); process.exit(0); }, 800);
+  return;
+}
+if (name === 'gemini' && args[0] === '-p' && /Reply with OK/.test(args[1] || '')) {
+  process.stdout.write('Opening authentication page in your browser. Do you want to continue? [Y/n]: ');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    if (d.trim() !== 'y') process.exit(1);
+    setTimeout(() => {
+      fs.mkdirSync(path.join(os.homedir(), '.gemini'), { recursive: true });
+      fs.writeFileSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'), '{}');
+    }, 600);
+    setTimeout(() => {}, 60000); // 실제처럼 계속 떠 있음
+  });
+  return;
+}
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => (input += d));
@@ -31,3 +60,4 @@ process.stdin.on('end', () => {
     console.log(JSON.stringify({ response: answer, stats: {} }));
   }
 });
+})();

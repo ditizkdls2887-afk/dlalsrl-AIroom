@@ -66,7 +66,9 @@ function renderSidebar() {
   const ai = Object.keys(S.info)
     .map((id) => {
       const p = S.providers[id];
-      const st = !p ? '찾는 중…' : p.installed ? `<span class="ok-text">연결됨</span> ${esc(p.version)}` : '설치 안 됨';
+      const a = S.auth[id];
+      const st = a && a.status === 'running' ? (a.kind === 'install' ? '설치 중…' : '로그인 중…')
+        : !p ? '찾는 중…' : !p.installed ? '설치 안 됨' : p.loggedIn === false ? '<span class="status-warn">로그인 필요</span>' : `<span class="ok-text">연결됨</span> ${esc(p.version)}`;
       return `<div class="ai-row"><div class="t"><span class="dot ${id}"></span>${pName(id)}</div><div class="s">${st}</div></div>`;
     })
     .join('');
@@ -537,34 +539,69 @@ function soloModal() {
   });
 }
 
+function aiStatusHtml(id) {
+  const p = S.providers[id];
+  const a = S.auth[id];
+  if (a && a.status === 'running') return `<span class="status-run"><span class="spin"></span>${a.kind === 'install' ? '설치 중…' : '로그인 중…'}</span>`;
+  if (!p) return '<span class="status-no">찾는 중…</span>';
+  if (!p.installed) return '<span class="status-no">설치 안 됨</span>';
+  if (p.loggedIn === false) return '<span class="status-warn">로그인 필요</span>';
+  return '<span class="status-ok">연결됨</span>';
+}
+
 function aiModal() {
   const draw = (m) => {
+    // 그리기 전에 입력 중인 코드를 보관합니다.
+    m.querySelectorAll('[data-code-for]').forEach((el) => { S.codeDraft[el.dataset.codeFor] = el.value; });
     const rows = Object.keys(S.info).map((id) => {
       const p = S.providers[id];
-      const status = !p ? '<span class="status-no">찾는 중…</span>' : p.installed ? '<span class="status-ok">연결됨</span>' : '<span class="status-no">설치 안 됨</span>';
-      const btns = !p
-        ? ''
-        : p.installed
-          ? `<button class="btn" data-act="ai-login" data-v="${id}">${p.loggedIn ? '다시 로그인' : '로그인'}</button>`
-          : `<button class="btn dark" data-act="ai-install" data-v="${id}">설치</button>`;
-      return `<div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${esc(p && p.version ? p.version : '')}</span></div>${status}${btns}</div>`;
+      const a = S.auth[id];
+      const running = a && a.status === 'running';
+      let btns = '';
+      if (running) btns = `<button class="btn" data-act="ai-cancel" data-v="${id}">취소</button>`;
+      else if (p && p.installed) btns = `<button class="btn ${p.loggedIn === false ? 'dark' : ''}" data-act="ai-login" data-v="${id}">${p.loggedIn ? '다시 로그인' : '로그인'}</button>`;
+      else if (p) btns = `<button class="btn dark" data-act="ai-install" data-v="${id}">설치</button>`;
+      let detail = '';
+      if (running && a.kind === 'install') {
+        detail = `<div class="ai-auth">공식 프로그램(${esc(S.info[id].npmPackage)})을 설치하고 있습니다. 몇 분 걸릴 수 있습니다.</div>`;
+      } else if (running) {
+        const showCode = a.needsCode || (a.url && id === 'claude');
+        detail = `<div class="ai-auth">
+          <div>${a.message ? esc(a.message) : a.url ? '열린 브라우저에서 구독 중인 계정으로 로그인하세요.' : '로그인 페이지를 여는 중…'}</div>
+          ${a.url ? `<a href="#" data-act="ai-url" data-v="${id}">브라우저가 안 열렸나요? 로그인 페이지 열기</a>` : ''}
+          ${showCode ? `<div class="code-row"><input class="input" data-code-for="${id}" placeholder="브라우저에 코드가 보이면 여기에 붙여넣기" value="${esc(S.codeDraft[id] || '')}"><button class="btn dark" data-act="ai-code" data-v="${id}">보내기</button></div>` : ''}
+        </div>`;
+      } else if (a && a.status === 'error') {
+        detail = `<div class="ai-auth err-text">${esc(a.message || '실패했습니다.')}</div>`;
+      }
+      return `<div class="ai-block"><div class="ai-item"><div class="name"><span class="dot ${id}"></span>${pName(id)} <span class="ver">${esc(p && p.version ? p.version : '')}</span></div>${aiStatusHtml(id)}${btns}</div>${detail}</div>`;
     }).join('');
-    m.innerHTML = `<div class="modal" data-stop>
+    m.innerHTML = `<div class="modal" data-stop style="width:620px">
       <div class="modal-head"><h2>AI 연결</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
       <div class="ai-list">${rows}</div>
       <div class="info-line" style="margin-top:14px;line-height:1.7">
-        · <b>설치</b>를 누르면 검은 창이 열려 공식 프로그램을 설치합니다 (Node.js 필요, 없으면 받는 페이지가 열립니다).<br>
-        · <b>로그인</b>을 누르면 창이 열립니다. 구독 중인 계정으로 로그인하세요. 코덱스는 ChatGPT 계정을 씁니다.<br>
-        · 끝나면 <b>다시 찾기</b>를 누르세요.</div>
+        · <b>설치</b>: 공식 프로그램을 뒤에서 설치합니다 (Node.js 필요, 없으면 받는 페이지가 열립니다).<br>
+        · <b>로그인</b>: 브라우저가 열리면 구독 중인 계정으로 로그인하세요. 코덱스는 ChatGPT 계정을 씁니다. 끝나면 여기 상태가 <b>연결됨</b>으로 바뀝니다.</div>
       <div class="modal-foot"><div class="right"><button class="btn" data-act="ai-detect">${icon('refresh', 16)} 다시 찾기</button></div></div></div>`;
   };
   openModal('', (overlay) => {
     draw(overlay);
     S.redrawAi = () => draw(overlay);
+    const sendCode = async (id) => {
+      const el = overlay.querySelector(`[data-code-for="${id}"]`);
+      const v = el && el.value.trim();
+      if (!v) return;
+      S.codeDraft[id] = '';
+      await api.loginInput(id, v);
+    };
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.dataset && e.target.dataset.codeFor) sendCode(e.target.dataset.codeFor);
+    });
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act]');
       if (!t) return;
       const a = t.dataset.act;
+      const id = t.dataset.v;
       if (a === 'ai-detect') {
         S.providers = {};
         draw(overlay);
@@ -573,12 +610,24 @@ function aiModal() {
         renderSidebar();
       }
       if (a === 'ai-install') {
-        const r = await api.install(t.dataset.v);
-        toast(r.ok ? '설치 창을 열었습니다. 끝나면 다시 찾기를 누르세요.' : 'Node.js가 필요합니다. 열린 페이지에서 받아 설치한 뒤 앱을 다시 켜세요.', 6000);
+        S.auth[id] = { id, kind: 'install', status: 'running' };
+        draw(overlay);
+        const r = await api.install(id);
+        if (!r.ok) {
+          S.auth[id] = { id, status: 'error', message: 'Node.js가 필요합니다. 열린 페이지에서 받아 설치한 뒤 앱을 다시 켜세요.' };
+          draw(overlay);
+        }
       }
       if (a === 'ai-login') {
-        const r = await api.login(t.dataset.v);
-        toast(r.hint, 7000);
+        S.auth[id] = { id, kind: 'login', status: 'running' };
+        draw(overlay);
+        await api.login(id);
+      }
+      if (a === 'ai-cancel') await api.cancelAuth(id);
+      if (a === 'ai-code') sendCode(id);
+      if (a === 'ai-url') {
+        e.preventDefault();
+        if (S.auth[id] && S.auth[id].url) api.openUrl(S.auth[id].url);
       }
     });
   });
@@ -747,6 +796,18 @@ api.onUpdate((u) => {
   renderSidebar();
   if (u.status === 'ready' && was !== 'ready') toast(`새 버전 v${u.version}을 받았습니다. 다시 시작하면 업데이트됩니다.`, 6000);
 });
+api.onAuth((st) => {
+  const prev = S.auth[st.id];
+  if (st.status === 'cancelled') delete S.auth[st.id];
+  else S.auth[st.id] = st;
+  if (st.status === 'success') {
+    delete S.auth[st.id];
+    toast(`${pName(st.id)}: ${st.message || '끝났습니다.'}`);
+  }
+  if (st.status === 'error' && (!prev || prev.status !== 'error')) toast(`${pName(st.id)}: ${st.kind === 'install' ? '설치' : '로그인'}하지 못했습니다.`);
+  renderSidebar();
+  if (S.redrawAi && $('#modal-root .ai-list')) S.redrawAi();
+});
 api.onLog((roomId, entry) => appendLog(roomId, entry));
 api.onProviders((p) => {
   S.providers = p;
@@ -776,6 +837,8 @@ api.onActivity((roomId, a) => {
   S.version = st.version;
   S.update = st.update;
   S.drafts = {};
+  S.auth = await api.authStates();
+  S.codeDraft = {};
   S.currentId = S.rooms[0] && S.rooms[0].id;
   applyTheme();
   renderAll();
