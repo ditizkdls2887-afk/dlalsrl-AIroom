@@ -50,6 +50,8 @@ function publicState() {
     activity: Object.fromEntries(activity),
     version: app.getVersion(),
     firstRun: store.data.firstRun,
+    dataFolder: path.dirname(store.file),
+    loadProblem: !!store.loadProblem,
     update: updateState(),
     usage: usageSummary(),
     presets: PRESETS.map(({ key, label, desc }) => ({ key, label, desc })),
@@ -443,7 +445,8 @@ if (!gotLock) {
     if (process.platform === 'win32') app.setAppUserModelId('com.dlalsrl.airoom');
     const dataFile = process.env.AIROOM_DATA || path.join(app.getPath('userData'), 'airoom-data.json');
     store = new Store(dataFile);
-    if (!store.data.rooms.length) {
+    // 처음 설치했을 때만 예시 방을 넣습니다(기록 파일이 있는데 못 읽은 경우엔 넣지 않음).
+    if (!store.existed && !store.data.rooms.length) {
       try {
         store.data.rooms.push(sampleRoom());
       } catch { /* 폴더를 못 만들어도 앱은 켜집니다 */ }

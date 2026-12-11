@@ -126,7 +126,24 @@ async function runRoom(mode) {
     assert.strictEqual(st.data.settings.providers.gemini.command, '');
     assert.strictEqual(st.data.settings.providers.claude.command, 'myclaude');
   }
+  {
+    // 기록 파일을 못 읽어도 원본을 덮어쓰지 않고, 읽으면 하루 한 번 백업을 남깁니다.
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-keep-'));
+    const f = path.join(d, 'airoom-data.json');
+    fs.writeFileSync(f, '{"rooms":[{"id":"a","name":"내 방","messages":[]}]');
+    const st = new Store(f);
+    assert.ok(st.loadProblem && st.existed && st.brokenCopy);
+    assert.strictEqual(fs.readFileSync(st.brokenCopy, 'utf8'), '{"rooms":[{"id":"a","name":"내 방","messages":[]}]');
+    fs.writeFileSync(f, '\uFEFF' + JSON.stringify({ rooms: [{ id: 'a', name: '내 방', messages: [] }] }));
+    const ok = new Store(f);
+    assert.strictEqual(ok.data.rooms.length, 1);
+    assert.ok(!ok.loadProblem);
+    assert.strictEqual(fs.readdirSync(path.join(d, 'backups')).length, 1);
+    const fresh = new Store(path.join(d, 'none.json'));
+    assert.ok(!fresh.existed && !fresh.loadProblem);
+  }
   console.log('예전 Gemini 경로 처리 통과');
+  console.log('기록 파일 보호 통과');
 
   const solo = await runRoom('solo');
   assert.strictEqual(solo.room.messages[1].text, '안녕하세요, agy입니다.');

@@ -1014,6 +1014,9 @@ api.onActivity((roomId, a) => {
   S.currentId = S.rooms[0] && S.rooms[0].id;
   applyTheme();
   renderAll();
+  if (st.loadProblem) {
+    toast(`저장된 기록 파일을 읽지 못했습니다. 원본은 지우지 않고 그대로 두었습니다. 앱을 다시 켜 보거나 이 폴더를 확인하세요: ${st.dataFolder}`, 15000);
+  }
   if (st.firstRun) {
     api.firstRunDone();
     helpModal(true);
