@@ -152,17 +152,34 @@ function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
 function providerCmd(id, settings) {
   const s = (settings.providers && settings.providers[id]) || {};
   const custom = s.command && s.command.trim();
-  if (custom) return custom;
+  // 예전 Gemini CLI 경로가 저장돼 있으면 무시합니다(구글이 개인용 Gemini CLI 를 막아 Antigravity 로 바뀜).
+  if (custom && !(id === 'gemini' && isOldGeminiCmd(custom))) return custom;
   if (id === 'gemini') return resolveAgy();
   return PROVIDERS[id].defaultCmd;
 }
 
 // Antigravity CLI 는 진짜 실행 파일(agy.exe)이라 cmd.exe 를 거치지 않고 바로 실행합니다.
 // 기본 설치 위치(%LOCALAPPDATA%\agy\bin\agy.exe)를 먼저 보고, 없으면 PATH 에서 찾습니다.
+function isOldGeminiCmd(cmd) {
+  const c = String(cmd || '').trim().replace(/^"|"$/g, '');
+  return /(^|[\\/])gemini(\.cmd|\.exe|\.ps1|\.bat)?$/i.test(c) || /gemini-cli/i.test(c);
+}
+
+function agyCandidates() {
+  const out = [];
+  const la = process.env.LOCALAPPDATA || (process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'AppData', 'Local'));
+  if (la) {
+    out.push(path.join(la, 'agy', 'bin', 'agy.exe'));
+    out.push(path.join(la, 'Programs', 'agy', 'bin', 'agy.exe'));
+    out.push(path.join(la, 'Programs', 'Antigravity', 'bin', 'agy.exe'));
+  }
+  if (process.env.USERPROFILE) out.push(path.join(process.env.USERPROFILE, '.agy', 'bin', 'agy.exe'));
+  return out;
+}
+
 function resolveAgy() {
   if (IS_WIN) {
-    const local = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
-    if (local && fs.existsSync(local)) return local;
+    for (const p of agyCandidates()) if (fs.existsSync(p)) return p;
     for (const dir of (process.env.PATH || '').split(path.delimiter)) {
       if (!dir) continue;
       const p = path.join(dir, 'agy.exe');
@@ -170,6 +187,14 @@ function resolveAgy() {
     }
   }
   return 'agy';
+}
+
+const OLD_GEMINI_RE = /no longer supported for Gemini Code Assist|geminicli\.com|Ripgrep is not available/i;
+function oldGeminiMessage(cmd) {
+  return `Antigravity(agy)가 아니라 예전 Gemini CLI가 실행됐습니다. 실행한 프로그램: ${cmd}\n` +
+    (cmd === 'agy'
+      ? 'agy.exe 를 찾지 못해 이름(agy)으로 실행했는데, 그 이름으로 다른 프로그램이 잡혔습니다. 설정 → 고급 → 제미나이 경로에 agy.exe 의 전체 경로(예: C:\\Users\\이름\\AppData\\Local\\agy\\bin\\agy.exe)를 넣어 주세요.'
+      : '설정 → 고급 → 제미나이 경로를 비우거나 agy.exe 의 전체 경로를 넣어 주세요.');
 }
 
 const isDirectExe = (cmd) => IS_WIN && /\.(exe|com)$/i.test(cmd) && path.isAbsolute(cmd);
@@ -396,6 +421,7 @@ async function runAgent(id, opts, settings, hooks = {}) {
   if (res.aborted) error = '중지했습니다.';
   else if (res.timedOut) error = `시간 제한(${settings.timeoutMinutes || 30}분)을 넘겨 멈췄습니다.`;
   else if (res.error && res.error.code === 'ENOENT') error = `${PROVIDERS[id].label} 프로그램을 찾지 못했습니다. 내 AI에서 설치하세요.`;
+  else if (id === 'gemini' && OLD_GEMINI_RE.test(res.stdout + res.stderr)) error = oldGeminiMessage(inv.cmd);
   else if (!text && inv.errorOf && inv.errorOf(res.stdout)) error = inv.errorOf(res.stdout);
   else if (res.code !== 0 && !text) error = (res.stderr || res.stdout || `종료 코드 ${res.code}`).trim().slice(-800);
   let usage = null;
@@ -418,7 +444,13 @@ async function detect(id, settings) {
   const installed = res.code === 0;
   let loggedIn = null;
   if (installed) loggedIn = await checkLogin(id, cmd);
-  return { id, installed, version: installed ? out.slice(0, 60) : '', loggedIn };
+  const info = { id, installed, version: installed ? out.slice(0, 60) : '', loggedIn, path: cmd };
+  if (id === 'gemini') {
+    info.resolved = cmd !== 'agy';
+    // --version 이 예전 Gemini CLI 처럼 보이면 알립니다.
+    if (installed && /gemini/i.test(res.stdout + res.stderr) && !/antigravity|agy/i.test(res.stdout + res.stderr)) info.warning = 'old-gemini';
+  }
+  return info;
 }
 
 // 로그인했는지 확인합니다: true / false / null(알 수 없음)
@@ -467,4 +499,4 @@ async function hasNpm() {
   return res.code === 0;
 }
 
-module.exports = { agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+module.exports = { isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

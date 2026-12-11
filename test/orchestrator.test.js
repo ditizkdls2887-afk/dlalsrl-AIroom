@@ -100,6 +100,34 @@ async function runRoom(mode) {
   assert.ok(prompts.find((x) => x[0] === 'review')[1].includes('360px'));
   console.log('작업 종류 추천 통과');
 
+  // 예전 Gemini CLI 경로는 무시하고, 예전 Gemini CLI가 실행되면 알아보기 쉬운 오류로 바꿉니다.
+  for (const c of ['gemini', 'gemini.cmd', 'C:\\Users\\a\\AppData\\Roaming\\npm\\gemini.cmd', '/usr/bin/gemini', 'node_modules/@google/gemini-cli/bundle/gemini.js']) {
+    assert.ok(providers.isOldGeminiCmd(c), c);
+  }
+  assert.ok(!providers.isOldGeminiCmd('C:\\Users\\a\\AppData\\Local\\agy\\bin\\agy.exe'));
+  const detOld = await providers.detect("gemini", { providers: { gemini: { command: "gemini" } } });
+  assert.strictEqual(detOld.path, "agy");
+  assert.ok(detOld.installed);
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-oldg-'));
+    const script = path.join(dir, process.platform === 'win32' ? 'oldg.cmd' : 'oldg');
+    fs.writeFileSync(script, process.platform === 'win32'
+      ? '@echo Ripgrep is not available. Falling back to GrepTool.\r\n@echo An unexpected critical error occurred: This client is no longer supported for Gemini Code Assist for individuals. 1>&2\r\n@exit /b 1\r\n'
+      : '#!/bin/sh\necho "Ripgrep is not available. Falling back to GrepTool."\necho "An unexpected critical error occurred: This client is no longer supported for Gemini Code Assist for individuals." >&2\nexit 1\n');
+    fs.chmodSync(script, 0o755);
+    const r = await providers.runAgent('gemini', { prompt: 'hi', access: 'read', cwd: dir }, { timeoutMinutes: 1, providers: { gemini: { command: script } } });
+    assert.ok(r.error && r.error.includes('예전 Gemini CLI'), r.error);
+  }
+  const { Store } = require('../src/store');
+  {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-st-')), 'd.json');
+    fs.writeFileSync(f, JSON.stringify({ rooms: [], settings: { providers: { gemini: { command: 'C:\\npm\\gemini.cmd', extraArgs: '' }, claude: { command: 'myclaude' } } } }));
+    const st = new Store(f);
+    assert.strictEqual(st.data.settings.providers.gemini.command, '');
+    assert.strictEqual(st.data.settings.providers.claude.command, 'myclaude');
+  }
+  console.log('예전 Gemini 경로 처리 통과');
+
   const solo = await runRoom('solo');
   assert.strictEqual(solo.room.messages[1].text, '안녕하세요, agy입니다.');
   console.log('\n모든 테스트 통과');

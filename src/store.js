@@ -32,6 +32,12 @@ class Store {
         },
       };
     } catch { /* 처음 실행 */ }
+    // 예전 Gemini CLI 경로가 저장돼 있으면 지웁니다(제미나이는 이제 Antigravity CLI 로 실행).
+    const g = this.data.settings.providers.gemini || {};
+    if (g.command && /(^|[\\/])gemini(\.cmd|\.exe|\.ps1|\.bat)?"?$|gemini-cli/i.test(g.command.trim())) {
+      this.data.settings.providers.gemini = { ...g, command: '' };
+      this.migratedGemini = true;
+    }
     // 앱이 꺼졌을 때 남은 '작업 중' 표시 정리
     for (const r of this.data.rooms) {
       for (const m of r.messages || []) {
