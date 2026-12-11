@@ -18,17 +18,21 @@ function writeJson(name, data) {
 function defaultSettings() {
   const agents = {};
   for (const id of Object.keys(AGENTS)) {
-    agents[id] = { mode: 'api', model: AGENTS[id].defaultModel, cliMake: '', cliReview: '' };
+    agents[id] = { mode: 'cli', model: AGENTS[id].defaultModel, cliMake: '', cliReview: '' };
   }
-  return { agents, maker: 'claude', reviewers: ['codex'], maxRounds: 3, theme: 'dusk' };
+  return { schema: 2, agents, maker: 'claude', reviewers: ['codex'], maxRounds: 3, showRoom: true };
 }
 
 function getSettings() {
   const base = defaultSettings();
   const saved = readJson('settings.json', {});
   const agents = { ...base.agents };
-  for (const id of Object.keys(agents)) agents[id] = { ...agents[id], ...(saved.agents?.[id] || {}) };
-  return { ...base, ...saved, agents };
+  for (const id of Object.keys(agents)) {
+    agents[id] = { ...agents[id], ...(saved.agents?.[id] || {}) };
+    // 1.0 버전 설정: 키를 넣지 않은 AI는 '계정 로그인(CLI)' 방식으로 옮긴다.
+    if (!saved.schema && agents[id].mode === 'api' && !getKey(id)) agents[id].mode = 'cli';
+  }
+  return { ...base, ...saved, agents, schema: 2 };
 }
 function saveSettings(s) { writeJson('settings.json', s); return getSettings(); }
 

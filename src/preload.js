@@ -12,5 +12,8 @@ contextBridge.exposeInMainWorld('airoom', {
   deleteJob: (id) => ipcRenderer.invoke('jobs:delete', id),
   start: (job) => ipcRenderer.invoke('job:start', job),
   stop: () => ipcRenderer.invoke('job:stop'),
+  connectStatus: () => ipcRenderer.invoke('connect:status'),
+  connect: (id) => ipcRenderer.invoke('connect:run', id),
+  onConnectLog: (fn) => ipcRenderer.on('connect:log', (_e, ev) => fn(ev)),
   onEvent: (fn) => ipcRenderer.on('job:event', (_e, ev) => fn(ev)),
 });

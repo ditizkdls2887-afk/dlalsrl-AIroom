@@ -41,6 +41,7 @@
         </div>
       </div>
     </section>
+    <section id="roomWrap" class="room-wrap"><button id="roomToggle" class="btn ghost small room-toggle">작업실 숨기기</button><div id="room" class="room"></div></section>
 
     <section id="feed" class="feed">
       <div id="empty" class="empty">
@@ -71,13 +72,14 @@
         <h2>설정</h2>
         <button id="closeSettings" class="btn ghost small">닫기</button>
       </div>
-      <p class="muted">AI마다 <b>API 키</b> 방식(키를 넣으면 바로 사용) 또는 <b>CLI</b> 방식(PC에 설치·로그인한 Claude Code / Codex CLI / Gemini CLI를 사용, 구독 요금제로 쓸 수 있고 작업 폴더의 파일을 직접 고칠 수 있음) 중에서 고르세요.</p>
+      <p class="muted">쓰고 싶은 AI의 <b>[계정 연결]</b>을 누르세요. 필요한 프로그램을 자동으로 설치하고 로그인 창을 엽니다. 평소 쓰는 계정(클로드·ChatGPT·구글)으로 로그인만 하면 끝! 키는 필요 없어요.</p>
       <div id="agentForms"></div>
       <div class="sheet-foot"><button id="saveSettings" class="btn primary">저장</button></div>
     </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <script src="room.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

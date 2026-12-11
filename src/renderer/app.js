@@ -6,6 +6,9 @@ const INITIAL = { claude: 'C', codex: 'X', gemini: 'G' };
 let info = null;
 let settings = null;
 let keyStatus = {};
+let connStatus = null; // { claude: {installed, loggedIn}, ... }
+const connecting = {};
+const connLogs = {};
 let cwd = '';
 let running = false;
 let viewingId = null;
@@ -54,6 +57,15 @@ function renderTeam() {
     <button class="chip ${settings.reviewers.includes(id) && id !== settings.maker ? 'on' : ''}" data-id="${id}" style="color:${COLORS[id]}" ${id === settings.maker ? 'disabled' : ''}>
       <span class="sw" style="background:${COLORS[id]}"></span><span style="color:var(--text)">${label(id)}</span></button>`).join('');
   $('#roundsVal').textContent = settings.maxRounds;
+  ids.forEach((id) => {
+    if (!isReady(id)) document.querySelectorAll(`.chip[data-id="${id}"]`).forEach((c) => { c.insertAdjacentHTML('beforeend', '<span class="off" title="아직 연결 안 됨"></span>'); });
+  });
+  if (!running && !viewingId) Room.setTeam(settings.maker, settings.reviewers);
+}
+function isReady(id) {
+  const a = settings.agents[id];
+  if (a.mode === 'api') return Boolean(keyStatus[id]);
+  return !connStatus || Boolean(connStatus[id] && connStatus[id].loggedIn);
 }
 $('#makerChips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip'); if (!b || running) return;
@@ -121,7 +133,7 @@ function addStep(s) {
     <div class="step-body md"></div>`;
   el.querySelector('.step-head').addEventListener('click', () => el.classList.toggle('collapsed'));
   $('#feed').appendChild(el);
-  stepEls[s.id] = { el, buf: s.text || '', role: s.role, round: s.round };
+  stepEls[s.id] = { el, buf: s.text || '', role: s.role, round: s.round, agentId: s.agentId };
   return stepEls[s.id];
 }
 function finishStep(id, s) {
@@ -185,12 +197,13 @@ async function renderHistory() {
     }
     if (running) return toast('작업이 끝난 뒤에 볼 수 있어요');
     const rec = (await airoom.listJobs()).find((j) => j.id === li.dataset.id);
-    if (rec) { viewingId = rec.id; renderRecord(rec); renderHistory(); }
+    if (rec) { viewingId = rec.id; renderRecord(rec); renderHistory(); Room.clearPapers(); Room.setTeam(rec.maker, rec.reviewers); }
   };
 }
 function newJob() {
   if (running) return;
   viewingId = null; clearFeed(); showEmpty(true); $('#task').value = ''; $('#task').focus(); renderHistory();
+  Room.clearPapers(); Room.setTeam(settings.maker, settings.reviewers);
 }
 $('#newJob').addEventListener('click', newJob);
 
@@ -206,8 +219,8 @@ async function start() {
   const task = $('#task').value.trim();
   if (!task) return toast('요청을 적어 주세요');
   const need = [settings.maker, ...settings.reviewers];
-  const missing = need.filter((id) => settings.agents[id].mode === 'api' && !keyStatus[id]);
-  if (missing.length) { toast(`${missing.map(label).join(', ')}: API 키가 없어요. 설정에서 넣어 주세요.`); return openSettings(); }
+  const missing = need.filter((id) => !isReady(id));
+  if (missing.length) { toast(`${missing.map(label).join(', ')}: 아직 연결이 안 됐어요. [계정 연결]을 눌러 주세요.`); return openSettings(); }
   try {
     setRunning(true);
     const r = await airoom.start({ task, cwd, maker: settings.maker, reviewers: settings.reviewers, maxRounds: settings.maxRounds });
@@ -222,28 +235,52 @@ $('#stop').addEventListener('click', () => airoom.stop());
 $('#task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) start(); });
 
 airoom.onEvent((ev) => {
-  if (ev.type === 'job-start') { liveJobId = ev.jobId; viewingId = ev.jobId; clearFeed(); showEmpty(false); lastRound = 0; addTaskCard(ev.record); return; }
+  if (ev.type === 'job-start') {
+    liveJobId = ev.jobId; viewingId = ev.jobId; clearFeed(); showEmpty(false); lastRound = 0; addTaskCard(ev.record);
+    Room.clearPapers(); Room.setTeam(ev.record.maker, ev.record.reviewers);
+    return;
+  }
   if (ev.jobId !== liveJobId) return;
-  if (ev.type === 'step-start') { addStep(ev); scrollBottom(); }
+  if (ev.type === 'step-start') { addStep(ev); scrollBottom(); Room.stepStart(ev.agentId, ev.role, ev.round); }
   if (ev.type === 'step-text') {
     const st = stepEls[ev.id]; if (!st) return;
     st.buf += ev.text;
+    if (!st.roomT) st.roomT = setTimeout(() => { st.roomT = null; Room.stepText(st.agentId, st.buf.slice(-200)); }, 250);
     const body = st.el.querySelector('.step-body');
     if (!st.raf) st.raf = requestAnimationFrame(() => { st.raf = null; body.innerHTML = md(st.buf); body.scrollTop = body.scrollHeight; scrollBottom(); });
   }
-  if (ev.type === 'step-end') finishStep(ev.id, { text: ev.text, verdict: ev.verdict, ms: ev.ms, status: 'done' });
-  if (ev.type === 'step-error') finishStep(ev.id, { error: ev.error, status: ev.stopped ? 'stopped' : 'error' });
+  if (ev.type === 'step-end') {
+    finishStep(ev.id, { text: ev.text, verdict: ev.verdict, ms: ev.ms, status: 'done' });
+    const st = stepEls[ev.id]; if (st) Room.stepEnd(st.agentId, st.role, ev.verdict);
+  }
+  if (ev.type === 'step-error') {
+    finishStep(ev.id, { error: ev.error, status: ev.stopped ? 'stopped' : 'error' });
+    const st = stepEls[ev.id]; if (st) Room.stepError(st.agentId, ev.stopped);
+  }
+  if (ev.type === 'done') Room.done(ev.status);
   if (ev.type === 'job-saved') {
     setRunning(false);
+    if (ev.record.status === 'stopped' || ev.record.status === 'error') Room.done(ev.record.status);
     addFinal(ev.record);
     $('#task').value = '';
     renderHistory();
   }
 });
 
-// ---------- 설정 ----------
+// ---------- 설정 · 계정 연결 ----------
+function connLine(id) {
+  const a = settings.agents[id];
+  if (connecting[id]) return '<span class="conn-state wait">연결 진행 중…</span>';
+  if (a.mode === 'api') return keyStatus[id] ? '<span class="conn-state ok">● API 키로 사용 중</span>' : '<span class="conn-state no">○ API 키 없음</span>';
+  if (!connStatus) return '<span class="conn-state wait">상태 확인 중…</span>';
+  const s = connStatus[id] || {};
+  if (s.loggedIn) return '<span class="conn-state ok">● 연결됨 — 내 계정으로 사용 중</span>';
+  if (s.installed) return '<span class="conn-state no">○ 프로그램은 설치됨 · 로그인 필요</span>';
+  return '<span class="conn-state no">○ 연결 안 됨</span>';
+}
 function openSettings() {
   const ids = Object.keys(info.agents);
+  const account = { claude: '클로드 계정 (Pro/Max 구독)', codex: 'ChatGPT 계정 (Plus/Pro 구독)', gemini: '구글 계정 (무료로도 사용 가능)' };
   $('#agentForms').innerHTML = ids.map((id) => {
     const a = settings.agents[id];
     const d = info.defaultCli[id];
@@ -251,17 +288,29 @@ function openSettings() {
     return `
     <div class="agent-form" data-id="${id}" style="--c:${COLORS[id]}">
       <h3><span class="avatar" style="width:24px;height:24px;font-size:12px">${INITIAL[id]}</span>${label(id)}
-        <div class="seg"><button data-mode="api" class="${a.mode === 'api' ? 'on' : ''}">API 키</button><button data-mode="cli" class="${a.mode === 'cli' ? 'on' : ''}">CLI</button></div></h3>
-      <div class="api-part ${a.mode === 'api' ? '' : 'hidden'}">
-        <div class="field"><label>API 키</label><input type="password" class="key" placeholder="${keyStatus[id] ? '저장됨 — 바꾸려면 새 키 입력' : '키를 붙여넣기'}" /></div>
-        <div class="small-note">${keyStatus[id] ? '<span class="key-ok">● 키 저장됨</span> · ' : ''}<a href="${keyLink}" target="_blank" style="color:var(--c)">키 발급 페이지</a> · 키는 이 PC에 암호화되어 저장됩니다.</div>
-        <div class="field"><label>모델</label><input class="model" value="${esc(a.model)}" placeholder="${info.agents[id].defaultModel}" /></div>
+        <span class="muted" style="font-size:12px;font-weight:400">${account[id]}</span></h3>
+      <div class="conn">
+        <span class="conn-line">${connLine(id)}</span>
+        <div class="spacer"></div>
+        <button class="btn small do-connect" ${connecting[id] ? 'disabled' : ''}>${connStatus && connStatus[id] && connStatus[id].loggedIn && a.mode === 'cli' ? '다시 연결' : '계정 연결'}</button>
+        <button class="btn ghost small do-recheck">상태 확인</button>
       </div>
-      <div class="cli-part ${a.mode === 'cli' ? '' : 'hidden'}">
-        <div class="field"><label>만들 때 명령</label><input class="cliMake" value="${esc(a.cliMake)}" placeholder="${esc(d.make)}" /></div>
-        <div class="field"><label>검토할 때 명령</label><input class="cliReview" value="${esc(a.cliReview)}" placeholder="${esc(d.review)}" /></div>
-        <div class="small-note">비워 두면 회색 기본 명령을 씁니다. 요청 내용은 표준입력으로 전달돼요.</div>
-      </div>
+      <div class="conn-log ${connLogs[id] ? '' : 'hidden'}">${esc(connLogs[id] || '')}</div>
+      <details class="adv">
+        <summary>고급 설정 (API 키 · 명령어)</summary>
+        <div class="field" style="margin-top:10px"><label>사용 방식</label>
+          <div class="seg" style="margin-left:0;justify-self:start"><button data-mode="cli" class="${a.mode === 'cli' ? 'on' : ''}">계정 로그인 (CLI)</button><button data-mode="api" class="${a.mode === 'api' ? 'on' : ''}">API 키</button></div></div>
+        <div class="api-part ${a.mode === 'api' ? '' : 'hidden'}">
+          <div class="field"><label>API 키</label><input type="password" class="key" placeholder="${keyStatus[id] ? '저장됨 — 바꾸려면 새 키 입력' : '키를 붙여넣기'}" /></div>
+          <div class="small-note">${keyStatus[id] ? '<span class="key-ok">● 키 저장됨</span> · ' : ''}<a href="${keyLink}" target="_blank" style="color:var(--c)">키 발급 페이지</a> · 키는 이 PC에 암호화되어 저장됩니다.</div>
+          <div class="field"><label>모델</label><input class="model" value="${esc(a.model)}" placeholder="${info.agents[id].defaultModel}" /></div>
+        </div>
+        <div class="cli-part ${a.mode === 'cli' ? '' : 'hidden'}">
+          <div class="field"><label>만들 때 명령</label><input class="cliMake" value="${esc(a.cliMake)}" placeholder="${esc(d.make)}" /></div>
+          <div class="field"><label>검토할 때 명령</label><input class="cliReview" value="${esc(a.cliReview)}" placeholder="${esc(d.review)}" /></div>
+          <div class="small-note">비워 두면 회색 기본 명령을 씁니다. 요청 내용은 표준입력으로 전달돼요.</div>
+        </div>
+      </details>
     </div>`;
   }).join('');
   $('#agentForms').querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => {
@@ -270,8 +319,45 @@ function openSettings() {
     f.querySelector('.api-part').classList.toggle('hidden', b.dataset.mode !== 'api');
     f.querySelector('.cli-part').classList.toggle('hidden', b.dataset.mode !== 'cli');
   }));
+  $('#agentForms').querySelectorAll('.do-connect').forEach((b) => b.addEventListener('click', () => connectAgent(b.closest('.agent-form').dataset.id)));
+  $('#agentForms').querySelectorAll('.do-recheck').forEach((b) => b.addEventListener('click', () => refreshConn(true)));
   $('#settings').classList.remove('hidden');
 }
+function rerenderSettingsKeepingOpen() {
+  if ($('#settings').classList.contains('hidden')) return;
+  const open = [...document.querySelectorAll('details.adv')].map((d) => d.open);
+  openSettings();
+  document.querySelectorAll('details.adv').forEach((d, i) => { d.open = open[i]; });
+}
+async function refreshConn(show) {
+  if (show) { connStatus = null; rerenderSettingsKeepingOpen(); }
+  connStatus = await airoom.connectStatus();
+  settings = await airoom.getSettings();
+  renderTeam();
+  rerenderSettingsKeepingOpen();
+}
+async function connectAgent(id) {
+  connecting[id] = true;
+  connLogs[id] = '';
+  rerenderSettingsKeepingOpen();
+  try {
+    const s = await airoom.connect(id);
+    connStatus = { ...(connStatus || {}), [id]: s };
+    settings = await airoom.getSettings();
+    toast(s.loggedIn ? `${label(id)} 연결 완료!` : `${label(id)}: 로그인이 확인되지 않았어요. 다시 시도해 주세요.`);
+  } catch (e) {
+    connLogs[id] += `\n오류: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
+  } finally {
+    connecting[id] = false;
+    renderTeam();
+    rerenderSettingsKeepingOpen();
+  }
+}
+airoom.onConnectLog(({ id, line }) => {
+  connLogs[id] = `${connLogs[id] ? `${connLogs[id]}\n` : ''}${line}`.split('\n').slice(-60).join('\n');
+  const box = document.querySelector(`.agent-form[data-id="${id}"] .conn-log`);
+  if (box) { box.classList.remove('hidden'); box.textContent = connLogs[id]; box.scrollTop = box.scrollHeight; }
+});
 $('#openSettings').addEventListener('click', openSettings);
 $('#closeSettings').addEventListener('click', () => $('#settings').classList.add('hidden'));
 $('#saveSettings').addEventListener('click', async () => {
@@ -286,9 +372,17 @@ $('#saveSettings').addEventListener('click', async () => {
     if (k) keyStatus = await airoom.setKey(id, k);
   }
   await persist();
+  renderTeam();
   $('#settings').classList.add('hidden');
   toast('설정을 저장했어요');
 });
+
+// ---------- 작업실 보기 ----------
+function applyRoomVisibility() {
+  $('#roomWrap').classList.toggle('hidden-room', !settings.showRoom);
+  $('#roomToggle').textContent = settings.showRoom ? '작업실 숨기기' : '작업실 보기';
+}
+$('#roomToggle').addEventListener('click', () => { settings.showRoom = !settings.showRoom; applyRoomVisibility(); persist(); });
 
 // ---------- 시작 ----------
 (async () => {
@@ -296,8 +390,10 @@ $('#saveSettings').addEventListener('click', async () => {
   settings = await airoom.getSettings();
   keyStatus = await airoom.keyStatus();
   $('#version').textContent = `v${info.version}`;
+  Room.init($('#room'), Object.fromEntries(Object.keys(info.agents).map((id) => [id, label(id)])));
+  applyRoomVisibility();
   renderTeam(); renderFolder(); renderHistory();
-  if (!Object.values(keyStatus).some(Boolean) && Object.values(settings.agents).every((a) => a.mode === 'api')) {
-    setTimeout(() => { toast('먼저 설정에서 API 키를 넣거나 CLI 방식을 골라 주세요'); openSettings(); }, 400);
-  }
+  await refreshConn(false);
+  const anyReady = Object.keys(info.agents).some((id) => isReady(id));
+  if (!anyReady) setTimeout(() => { toast('먼저 쓰고 싶은 AI의 [계정 연결]을 눌러 주세요'); openSettings(); }, 300);
 })();

@@ -3,6 +3,7 @@ const path = require('path');
 const store = require('./store');
 const { runJob } = require('./workflow');
 const { AGENTS, DEFAULT_CLI } = require('./providers');
+const connector = require('./connect');
 
 let win;
 let current = null; // { controller, record }
@@ -15,6 +16,7 @@ function createWindow() {
     minHeight: 620,
     title: 'AIroom',
     backgroundColor: '#14121f',
+    show: false,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
@@ -25,6 +27,7 @@ function createWindow() {
     },
   });
   Menu.setApplicationMenu(null);
+  win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -37,6 +40,7 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 app.whenReady().then(() => {
   app.setAppUserModelId('com.dlalsrl.airoom');
   createWindow();
+  connector.refreshPath().catch(() => {});
 });
 app.on('window-all-closed', () => app.quit());
 
@@ -56,6 +60,18 @@ ipcMain.handle('folder:pick', async () => {
   return r.canceled ? '' : r.filePaths[0];
 });
 ipcMain.handle('folder:open', (_e, p) => p && shell.openPath(p));
+
+ipcMain.handle('connect:status', () => connector.statusAll());
+ipcMain.handle('connect:run', async (_e, id) => {
+  const log = (line) => { if (win && !win.isDestroyed()) win.webContents.send('connect:log', { id, line }); };
+  const s = await connector.connect(id, log);
+  if (s.loggedIn) {
+    const settings = store.getSettings();
+    settings.agents[id].mode = 'cli';
+    store.saveSettings(settings);
+  }
+  return s;
+});
 
 ipcMain.handle('job:stop', () => { if (current) current.controller.abort(); return true; });
 

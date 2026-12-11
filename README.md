@@ -15,19 +15,26 @@
 코드를 저장소에 올릴 때마다(main 브랜치·`claude/…` 브랜치·`v1.2.3` 같은 태그) GitHub가 자동으로 새 설치 파일을 만듭니다.
 버전을 올리려면 `package.json`의 `version`을 바꾸세요.
 
-## 처음 설정
+## 처음 설정 — [계정 연결] 한 번이면 끝
 
-앱 왼쪽 아래 **⚙ 설정**에서 AI마다 둘 중 하나를 고릅니다.
+앱 왼쪽 아래 **⚙ 설정**에서 쓰고 싶은 AI의 **[계정 연결]**을 누르세요.
 
-| 방식 | 이럴 때 | 준비할 것 |
-|---|---|---|
-| **API 키** | 가장 간단. 글·코드·문서 결과물을 받을 때 | 클로드: [platform.claude.com](https://platform.claude.com/settings/keys) · ChatGPT: [platform.openai.com](https://platform.openai.com/api-keys) · 제미나이: [aistudio.google.com](https://aistudio.google.com/apikey) 에서 키 발급 |
-| **CLI** | 구독 요금제(Claude Pro/Max, ChatGPT Plus 등)로 쓰고 싶을 때, AI가 **작업 폴더의 파일을 직접 만들고 고치게** 할 때 | PC에 Node.js 설치 후 `npm i -g @anthropic-ai/claude-code` / `npm i -g @openai/codex` / `npm i -g @google/gemini-cli` 를 설치하고, 터미널에서 `claude` / `codex` / `gemini` 를 한 번 실행해 로그인 |
+1. 필요한 공식 프로그램(Claude Code / Codex CLI / Gemini CLI)이 없으면 **자동으로 설치**합니다.
+   (Node.js·Git이 없으면 그것도 winget으로 설치합니다. 관리자 확인 창이 뜨면 '예')
+2. **로그인 창**이 열리고 브라우저가 뜹니다. 평소 쓰는 계정으로 로그인하세요.
+   - 클로드: 클로드 계정 (Pro/Max 구독)
+   - 코덱스: ChatGPT 계정 (Plus/Pro 구독)
+   - 제미나이: 구글 계정 (무료로도 사용 가능) — 로그인 후 Gemini 화면이 나오면 `/quit` 입력 또는 창 닫기
+3. 창을 닫으면 앱이 연결을 확인하고 **● 연결됨**으로 바뀝니다. API 키는 필요 없어요.
 
-- API 키는 Windows 암호화(DPAPI)로 이 PC에만 저장됩니다.
-- 모델 이름은 설정에서 바꿀 수 있습니다(기본: `claude-opus-5-5`, `gpt-5`, `gemini-2.5-pro`).
-- CLI 명령도 설정에서 바꿀 수 있습니다. 요청 내용은 표준입력으로 전달됩니다.
-  만드는 AI는 파일 수정 허용, 검토하는 AI는 읽기 전용으로 기본 설정돼 있습니다.
+API 키로 쓰고 싶다면 각 AI의 **고급 설정**에서 'API 키' 방식을 고를 수 있습니다.
+
+## 작업실
+
+작업하는 동안 위쪽 **작업실**에서 세 캐릭터가 움직입니다.
+만드는 AI는 노트북을 두드리고, 다 만들면 결과물을 들고 검토자 책상으로 걸어가 건네줍니다.
+검토자는 돋보기로 살펴보고, 고칠 점이 있으면 빨간 표시를 한 종이를 돌려보냅니다.
+통과하면 다 같이 뛰며 축하해요. 팀에 없는 AI는 자리에서 졸고 있습니다. (작업실 숨기기 가능)
 
 ## 쓰는 법
 

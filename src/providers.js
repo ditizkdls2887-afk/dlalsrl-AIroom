@@ -19,7 +19,7 @@ const DEFAULT_CLI = {
     make: 'codex exec --skip-git-repo-check --sandbox workspace-write -o "{OUT}" -',
     review: 'codex exec --skip-git-repo-check --sandbox read-only -o "{OUT}" -',
   },
-  gemini: { make: 'gemini --approval-mode auto_edit', review: 'gemini' },
+  gemini: { make: 'gemini --skip-trust --approval-mode auto_edit', review: 'gemini --skip-trust --approval-mode plan' },
 };
 
 class StopError extends Error {
