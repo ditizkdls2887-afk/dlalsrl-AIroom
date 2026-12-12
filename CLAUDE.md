@@ -14,7 +14,7 @@ AIroom은 윈도우용 Electron 앱입니다. 사용자가 방에 할 일을 적
 | `preload.js` | 화면에 열어 주는 `window.api` 목록 (IPC 이름과 1:1) |
 | `src/providers.js` | AI별 CLI 실행 방식(인자·권한·출력 해석), 설치·로그인 확인 |
 | `src/orchestrator.js` | 팀 흐름(설계 → 만들기 → 검토 → 고치기/재검토 → 팀장)과 역할별 지시문, 역할 추천 |
-| `src/presets.js` | 작업 종류(사이트 만들기, 블로그 자동발행, 최저가 찾기 등)별 추천 AI 순서와 역할별 지시 문장 |
+| `src/presets.js` | 작업 종류(사이트 만들기, 블로그 자동발행, 최저가 찾기 등)별 추천 AI 순서, 역할별 지시 문장, 역할별 추천 모델(가벼운·보통·좋은) |
 | `src/usage.js` | CLI 출력에서 토큰·비용·한도(5시간/주간) 읽기 |
 | `src/auth.js` | 창 없이 설치·로그인 진행 (Antigravity 로그인만 자체 창) |
 | `src/updater.js` | 자동 업데이트 (공개 저장소 릴리스 확인) |
@@ -24,6 +24,8 @@ AIroom은 윈도우용 Electron 앱입니다. 사용자가 방에 할 일을 적
 | `.github/workflows/build-windows.yml` | main 에 올리면 시험 → 버전 0.2.N → 설치 파일 → 공개 저장소 릴리스 |
 
 AI별 실행 방식 (바꿀 때는 `src/providers.js`의 `buildInvocation`):
+
+모델 고르기: 방·역할의 모델 값이 `tier:light|normal|strong`이면 실행 직전에 `resolveTier`가 바꿉니다. 클로드는 `--model haiku|sonnet|opus`, 코덱스는 모델은 그대로 두고 추론 수준 `low|medium|high`, 제미나이는 지원 안 함(기본 모델). 빈 값은 각 AI의 기본 모델입니다.
 
 - 클로드: `claude -p --output-format stream-json --verbose`, 지시는 stdin. 권한: 읽기 `--permission-mode default`(+편집 도구 막기), 수정 `acceptEdits`, 전체 `--dangerously-skip-permissions`.
 - 코덱스: `codex exec --json --sandbox read-only|workspace-write ... -`, 지시는 stdin, 마지막 답은 `--output-last-message` 파일.
@@ -66,3 +68,4 @@ npm test       # 가짜 CLI로 팀 흐름·로그인·사용량·작업 종류 �
 - 2026-12-12 · 클로드 · 제미나이 빈 답 고침: 이번 실행만 명령 거절 설정·시간 제한 옵션, 거절로 끊기면 이어서 답하기, 글 조각 답 읽기, 원본 출력 기록(logs\gemini-last.txt)
 - 2026-12-12 · 제미나이 · 오피스 화면을 싸이월드 미니룸 스타일(풀블리드 2×2 탑다운 라이트·다크 배경, AI별 미니미 3종, 말풍선·이름표·작업 애니메이션)로 변경
 - 2026-12-12 · 제미나이 · 오피스 미니미 작업 중 상태 말풍선 문구 추가(설계중… · 작업중… · 검토중… · 정리중…)
+- 2026-12-13 · 클로드 · 모델 고르기: 역할·1:1 창 모델 칸을 기본/가벼운/보통/좋은 목록으로, 작업 종류별 역할 추천 모델, 제미나이는 '기본 모델만' 표시

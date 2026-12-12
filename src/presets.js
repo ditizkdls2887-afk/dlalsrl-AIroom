@@ -6,6 +6,8 @@ const PRESETS = [
     label: '사이트 만들기',
     desc: '가게·소개·랜딩 페이지 같은 웹사이트',
     design: true,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'strong', build: 'normal', review: 'strong' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['claude', 'codex', 'gemini'], review: ['codex', 'gemini', 'claude'] },
     instructions: {
       lead: '끝나면 만든 파일 이름과 여는 방법(index.html 을 두 번 눌러 열기 등)을 알려 주세요.',
@@ -19,6 +21,8 @@ const PRESETS = [
     label: '블로그 자동발행',
     desc: '글 쓰기 + 블로그에 올리는 스크립트',
     design: true,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'normal', build: 'normal', review: 'strong' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['claude', 'codex', 'gemini'], review: ['gemini', 'codex', 'claude'] },
     instructions: {
       lead: '발행 전 확인할 것(글 내용, 발행 시각, 필요한 키 이름)을 정리해 알려 주세요. 실제 발행은 사용자가 승인한 뒤에만 한다고 밝혀 주세요.',
@@ -32,6 +36,8 @@ const PRESETS = [
     label: '최저가 찾기',
     desc: '여러 판매처 가격 비교표',
     design: false,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'light', build: 'normal', review: 'normal' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['gemini', 'claude', 'codex'], review: ['claude', 'codex', 'gemini'] },
     instructions: {
       lead: '가장 싼 곳 한 곳과 그 이유(배송비 포함 합계)를 한 줄로 알려 주고, 가격은 바뀔 수 있다고 밝혀 주세요.',
@@ -45,6 +51,8 @@ const PRESETS = [
     label: '글·기획서 쓰기',
     desc: '보고서, 제안서, 소개글, 기획안',
     design: false,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'normal', build: 'strong', review: 'normal' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['claude', 'gemini', 'codex'], review: ['gemini', 'codex', 'claude'] },
     instructions: {
       lead: '완성된 문서 파일 이름과 핵심 내용 한 줄을 알려 주세요.',
@@ -58,6 +66,8 @@ const PRESETS = [
     label: '엑셀·데이터 정리',
     desc: 'CSV·엑셀 정리, 집계, 표 만들기',
     design: false,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'normal', build: 'normal', review: 'normal' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['codex', 'claude', 'gemini'], review: ['claude', 'gemini', 'codex'] },
     instructions: {
       lead: '결과 파일 이름과 숫자 요약(행 수, 합계 등)을 알려 주세요.',
@@ -71,6 +81,8 @@ const PRESETS = [
     label: '프로그램 만들기',
     desc: '작은 도구, 자동화 스크립트, 앱',
     design: true,
+    // 역할별 추천 모델: light 가벼운(짧은 일·사용량 적음) · normal 보통 · strong 좋은(어려운 일)
+    models: { lead: 'light', design: 'strong', build: 'strong', review: 'strong' },
     prefer: { lead: ['claude', 'codex', 'gemini'], design: ['gemini', 'claude', 'codex'], build: ['claude', 'codex', 'gemini'], review: ['codex', 'gemini', 'claude'] },
     instructions: {
       lead: '실행 방법(명령 한 줄)과 남은 한계를 알려 주세요.',

@@ -16,6 +16,8 @@ const PROVIDERS = {
     defaultCmd: 'claude',
     npmPackage: '@anthropic-ai/claude-code',
     modelSuggestions: ['opus', 'sonnet', 'haiku'],
+    // 가벼운/보통/좋은 모델 → CLI 에 넘기는 모델 이름
+    tiers: { light: { model: 'haiku' }, normal: { model: 'sonnet' }, strong: { model: 'opus' } },
     supportsEffort: false,
   },
   codex: {
@@ -25,6 +27,8 @@ const PROVIDERS = {
     defaultCmd: 'codex',
     npmPackage: '@openai/codex',
     modelSuggestions: [],
+    // 코덱스는 모델 이름 대신 추론 수준으로 가볍게/세게 돌립니다(로그인한 계정의 기본 모델 그대로).
+    tiers: { light: { effort: 'low' }, normal: { effort: 'medium' }, strong: { effort: 'high' } },
     supportsEffort: true,
   },
   // 제미나이는 Google 의 Antigravity CLI(agy)로 실행합니다. 방·역할 설정 호환을 위해 id 는 gemini 그대로 둡니다.
@@ -37,9 +41,19 @@ const PROVIDERS = {
     npmPackage: null,
     installUrl: 'https://antigravity.google/',
     modelSuggestions: [],
+    tiers: null, // 모델 고르기 지원 안 함(기본 모델)
     supportsEffort: false,
   },
 };
+
+// 방·역할에 저장된 모델 값이 'tier:light|normal|strong' 이면 AI별 실제 값으로 바꿉니다.
+function resolveTier(id, model, effort) {
+  const m = String(model || '');
+  if (!m.startsWith('tier:')) return { model: m, effort };
+  const t = PROVIDERS[id] && PROVIDERS[id].tiers && PROVIDERS[id].tiers[m.slice(5)];
+  if (!t) return { model: '', effort };
+  return { model: t.model || '', effort: t.effort || effort };
+}
 
 const PROVIDER_IDS = Object.keys(PROVIDERS);
 
@@ -503,6 +517,7 @@ function writeAgyLog(parts) {
 /** AI 한 번 부르기 */
 async function runAgent(id, opts, settings, hooks = {}) {
   const startedAt = Date.now();
+  opts = { ...opts, ...resolveTier(id, opts.model, opts.effort) };
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const once = async (o) => {
     const inv = buildInvocation(id, o, settings, tmpFile);
@@ -634,4 +649,4 @@ async function hasNpm() {
 }
 
 module.exports = {
-  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+  resolveTier,  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

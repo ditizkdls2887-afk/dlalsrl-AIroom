@@ -34,11 +34,13 @@ function recommendRoles(available, presetKey) {
   const design = pick(order.design);
   const ins = (preset && preset.instructions) || {};
   const designOn = preset ? preset.design && avail.length >= 2 : avail.length >= 3;
+  // 작업 종류를 고르면 역할별 추천 모델(가벼운/보통/좋은)을 넣고, 아니면 지금처럼 기본 모델(지정 안 함).
+  const tier = (k) => (preset && preset.models && preset.models[k] ? `tier:${preset.models[k]}` : '');
   return {
-    lead: { provider: lead, model: '', effort: 'high', instruction: ins.lead || '' },
-    design: { provider: design, model: '', effort: 'high', enabled: designOn, instruction: ins.design || '' },
-    build: { provider: build, model: '', effort: 'medium', instruction: ins.build || '' },
-    review: { provider: review, model: '', effort: 'high', instruction: ins.review || '' },
+    lead: { provider: lead, model: tier('lead'), effort: 'high', instruction: ins.lead || '' },
+    design: { provider: design, model: tier('design'), effort: 'high', enabled: designOn, instruction: ins.design || '' },
+    build: { provider: build, model: tier('build'), effort: 'medium', instruction: ins.build || '' },
+    review: { provider: review, model: tier('review'), effort: 'high', instruction: ins.review || '' },
   };
 }
 

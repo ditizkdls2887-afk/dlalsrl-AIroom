@@ -179,6 +179,26 @@ async function runRoom(mode) {
   }
   console.log('제미나이 빈 답 처리 통과');
 
+  {
+    // 모델 고르기: 가벼운/보통/좋은 → 클로드는 모델 이름, 코덱스는 추론 수준, 제미나이는 기본 모델
+    assert.deepStrictEqual(providers.resolveTier('claude', 'tier:light', ''), { model: 'haiku', effort: '' });
+    assert.deepStrictEqual(providers.resolveTier('claude', 'tier:strong', ''), { model: 'opus', effort: '' });
+    assert.deepStrictEqual(providers.resolveTier('codex', 'tier:light', 'high'), { model: '', effort: 'low' });
+    assert.deepStrictEqual(providers.resolveTier('gemini', 'tier:strong', ''), { model: '', effort: '' });
+    assert.deepStrictEqual(providers.resolveTier('claude', 'sonnet', ''), { model: 'sonnet', effort: '' });
+    const none = recommendRoles(['claude', 'codex', 'gemini']);
+    assert.ok(['lead', 'design', 'build', 'review'].every((k) => none[k].model === ''), '작업 종류 없으면 기본 모델');
+    const site = recommendRoles(['claude', 'codex', 'gemini'], 'site');
+    assert.deepStrictEqual([site.lead.model, site.design.model, site.build.model, site.review.model], ['tier:light', 'tier:strong', 'tier:normal', 'tier:strong']);
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-tier-'));
+    await providers.runAgent('claude', { prompt: '## 너의 역할: 만들기\nx', model: 'tier:light', access: 'edit', cwd: d }, { timeoutMinutes: 1, providers: {} });
+    await providers.runAgent('codex', { prompt: '## 너의 역할: 검토\nx', model: 'tier:strong', effort: 'low', access: 'read', cwd: d }, { timeoutMinutes: 1, providers: {} });
+    const c = fs.readFileSync(path.join(d, 'calls.log'), 'utf8');
+    assert.ok(c.includes('--model haiku'), c);
+    assert.ok(c.includes('model_reasoning_effort=high') && !/codex .* -m /.test(c), c);
+  }
+  console.log('모델 고르기 통과');
+
   const solo = await runRoom('solo');
   assert.strictEqual(solo.room.messages[1].text, '안녕하세요, agy입니다.');
   console.log('\n모든 테스트 통과');

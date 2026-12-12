@@ -12,6 +12,31 @@ const ROLES = [
 const ROLE_LABEL = { lead: '팀장', design: '설계', build: '만들기', review: '검토', solo: '1:1', system: '알림' };
 const ROLE_ICON = { lead: 'flag', design: 'layout', build: 'hammer', review: 'search', solo: 'chat', system: 'shield' };
 const EFFORTS = [['low', '낮음'], ['medium', '중간'], ['high', '높음']];
+const TIERS = [['light', '가벼운 모델', '짧은 일·사용량 적음'], ['normal', '보통 모델', ''], ['strong', '좋은 모델', '어려운 일']];
+// 모델 칸: 기본 / 가벼운 / 보통 / 좋은. 지원 안 하는 AI는 그렇다고 보여 줍니다.
+function modelSelect(provider, value, attrs) {
+  const info = S.info[provider] || {};
+  const v = value || '';
+  if (!info.tiers) {
+    return `<select class="select" ${attrs} disabled title="${pName(provider)}는 모델 고르기를 지원하지 않습니다"><option value="${esc(v)}">기본 모델만 (고르기 없음)</option></select>`;
+  }
+  const hint = (t) => (info.tiers[t] && info.tiers[t].model ? info.tiers[t].model : info.tiers[t] && info.tiers[t].effort ? '추론 ' + (EFFORTS.find((e) => e[0] === info.tiers[t].effort) || [, ''])[1] : '');
+  const opts = [['', '기본 모델']].concat(TIERS.map(([t, l]) => [`tier:${t}`, `${l} (${hint(t)})`]));
+  if (v && !opts.some((o) => o[0] === v)) opts.push([v, v]);
+  return `<select class="select" ${attrs}>${opts.map(([k, l]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+}
+function modelLabel(provider, value) {
+  const v = value || '';
+  if (!v) return '기본 모델';
+  if (v.startsWith('tier:')) {
+    if (!(S.info[provider] || {}).tiers) return '기본 모델';
+    const t = TIERS.find((x) => 'tier:' + x[0] === v);
+    const ti = t && S.info[provider].tiers[t[0]];
+    const e = ti && ti.effort ? ` (추론 ${(EFFORTS.find((x) => x[0] === ti.effort) || [, ''])[1]})` : '';
+    return t ? t[1] + e : '기본 모델';
+  }
+  return v;
+}
 
 const S = {
   rooms: [],
@@ -376,13 +401,13 @@ function renderPanel() {
   const stateOf = (k) => (k === 'design' && !room.roles.design.enabled ? 'off' : act[k] || (running ? 'waiting' : 'idle'));
   const roleRows = room.mode === 'solo'
     ? `<div class="role-row"><div class="rt">${icon('chat', 20)} 1:1<span class="spacer"></span><span class="state ${running ? 'working' : ''}"></span></div>
-        <div class="rs"><span class="dot ${room.soloProvider}"></span><b>${pName(room.soloProvider)}</b> ${esc(room.soloModel || '기본 모델')}</div></div>`
+        <div class="rs"><span class="dot ${room.soloProvider}"></span><b>${pName(room.soloProvider)}</b> ${esc(modelLabel(room.soloProvider, room.soloModel))}</div></div>`
     : ROLES.map((r) => {
         const cfg = room.roles[r.key];
         const off = r.key === 'design' && !cfg.enabled;
-        const eff = S.info[cfg.provider] && S.info[cfg.provider].supportsEffort ? ` (${(EFFORTS.find((e) => e[0] === cfg.effort) || [, ''])[1]})` : '';
+        const eff = S.info[cfg.provider] && S.info[cfg.provider].supportsEffort && !String(cfg.model || '').startsWith('tier:') ? ` (${(EFFORTS.find((e) => e[0] === cfg.effort) || [, ''])[1]})` : '';
         return `<div class="role-row ${off ? 'off' : ''}"><div class="rt">${icon(r.icon, 20)} ${r.label}<span class="spacer"></span><span class="state ${stateOf(r.key)}"></span></div>
-          <div class="rs">${off ? '쓰지 않음' : `<span class="dot ${cfg.provider}"></span><b>${pName(cfg.provider)}</b> ${esc(cfg.model || '기본 모델')}${eff}`}</div></div>`;
+          <div class="rs">${off ? '쓰지 않음' : `<span class="dot ${cfg.provider}"></span><b>${pName(cfg.provider)}</b> ${esc(modelLabel(cfg.provider, cfg.model))}${eff}`}</div></div>`;
       }).join('');
 
   const confirm = S.confirm && S.confirm.roomId === room.id
@@ -543,13 +568,12 @@ function rolesModal() {
       const off = r.key === 'design' && !cfg.enabled;
       const radios = ids.map((id) => `<td><span class="radio ${id} ${cfg.provider === id ? 'on' : ''} ${off ? 'disabled' : ''}" data-act="rm-pick" data-role="${r.key}" data-v="${id}"></span></td>`).join('');
       const sup = S.info[cfg.provider] && S.info[cfg.provider].supportsEffort;
-      const sugg = (S.info[cfg.provider] && S.info[cfg.provider].modelSuggestions) || [];
+      const tierEff = cfg.provider === 'codex' && String(cfg.model || '').startsWith('tier:');
       return `<tr style="${off ? 'opacity:.5' : ''}">
         <td class="rname"><span>${icon(r.icon, 19)} ${r.label}</span>${r.key === 'design' ? `<label class="switch"><input type="checkbox" data-act="rm-design" ${cfg.enabled ? 'checked' : ''}> 쓰기</label>` : ''}</td>
         ${radios}
-        <td><select class="select" data-role="${r.key}" data-field="effort" ${sup && !off ? '' : 'disabled'} style="width:100px">${EFFORTS.map(([v, l]) => `<option value="${v}" ${cfg.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-        <td><input class="input" data-role="${r.key}" data-field="model" list="dl-${r.key}" placeholder="기본 모델" value="${esc(cfg.model)}" ${off ? 'disabled' : ''} style="width:220px">
-          <datalist id="dl-${r.key}">${sugg.map((s) => `<option value="${s}">`).join('')}</datalist></td>
+        <td><select class="select" data-role="${r.key}" data-field="effort" ${sup && !off && !tierEff ? '' : 'disabled'} style="width:100px">${EFFORTS.map(([v, l]) => `<option value="${v}" ${cfg.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td>${modelSelect(cfg.provider, cfg.model, `data-role="${r.key}" data-field="model" ${off ? 'disabled' : ''} style="width:220px"`)}</td>
       </tr>`;
     }).join('');
     const sameWarn = st.build.provider === st.review.provider ? `<div class="info-line" style="margin-top:12px">만들기와 검토가 같은 AI입니다. 다른 AI가 검토해야 놓친 것을 잘 잡습니다.</div>` : '';
@@ -562,7 +586,7 @@ function rolesModal() {
       <div class="usec" style="margin-top:18px">역할별 지시 <span class="muted" style="font-weight:400">AI에게 매번 덧붙여 보내는 문장입니다. 비워 둬도 됩니다.</span></div>
       <div class="ins-grid">${ROLES.map((r) => `<label>${icon(r.icon, 16)} ${r.label}</label><textarea class="input ins" data-role="${r.key}" data-field="instruction" rows="2" placeholder="예: 휴대폰 화면도 꼭 확인하세요">${esc(st[r.key].instruction || '')}</textarea>`).join('')}</div>
       ${sameWarn}
-      <div class="info-line" style="margin-top:8px">추론 수준은 코덱스에만 적용됩니다. 모델을 비워 두면 각 AI의 기본 모델을 씁니다.</div>
+      <div class="info-line" style="margin-top:8px">짧은 일은 가벼운 모델, 어려운 일은 좋은 모델로 두면 사용량을 아낄 수 있습니다. 클로드는 하이쿠·소넷·오퍼스로, 코덱스는 추론 수준(낮음·중간·높음)으로 바뀝니다. 제미나이는 기본 모델만 씁니다. 기본 모델은 각 AI가 정한 모델입니다.</div>
       <div class="modal-foot"><button class="btn" data-act="rm-reco">추천으로</button>
         <div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="rm-save">저장</button></div></div>
     </div>`;
@@ -581,6 +605,7 @@ function rolesModal() {
     draw(overlay);
     overlay.addEventListener('change', (e) => {
       if (e.target.id === 'rm-preset') changePreset(overlay, e.target.value);
+      if (e.target.dataset && e.target.dataset.field === 'model') { collect(overlay); draw(overlay); }
     });
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act]');
@@ -608,21 +633,23 @@ function soloModal() {
   const room = cur();
   const st = { p: room.soloProvider, model: room.soloModel || '', effort: room.soloEffort || 'medium' };
   const draw = (m) => {
-    const sugg = (S.info[st.p] && S.info[st.p].modelSuggestions) || [];
     m.innerHTML = `<div class="modal" data-stop>
       <div class="modal-head"><h2>1:1 AI</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
       <div class="field"><label>AI</label><div class="choice">${Object.keys(S.info).map((id) => `<label class="${st.p === id ? 'on' : ''}" data-act="so-p" data-v="${id}"><span class="dot ${id}"></span>${pName(id)}</label>`).join('')}</div></div>
-      <div class="field"><label>모델</label><input class="input" id="so-model" list="so-dl" placeholder="기본 모델" value="${esc(st.model)}"><datalist id="so-dl">${sugg.map((s) => `<option value="${s}">`).join('')}</datalist></div>
-      ${S.info[st.p] && S.info[st.p].supportsEffort ? `<div class="field"><label>추론 수준</label><select class="select" id="so-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${st.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+      <div class="field"><label>모델</label>${modelSelect(st.p, st.model, 'id="so-model"')}<small style="color:var(--sub)">짧은 일은 가벼운 모델, 어려운 일은 좋은 모델로 두면 사용량을 아낄 수 있습니다.</small></div>
+      ${S.info[st.p] && S.info[st.p].supportsEffort ? `<div class="field"><label>추론 수준</label><select class="select" id="so-effort" ${String(st.model).startsWith('tier:') ? 'disabled' : ''}>${EFFORTS.map(([v, l]) => `<option value="${v}" ${st.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
       <div class="modal-foot"><button class="btn" data-act="so-team">팀으로 키우기</button><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="so-save">저장</button></div></div></div>`;
   };
   openModal('', (overlay) => {
     draw(overlay);
+    overlay.addEventListener('change', (e) => {
+      if (e.target.id === 'so-model') { st.model = e.target.value; if ($('#so-effort')) st.effort = $('#so-effort').value; draw(overlay); }
+    });
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act]');
       if (!t) return;
       const a = t.dataset.act;
-      const grab = () => { st.model = $('#so-model').value.trim(); if ($('#so-effort')) st.effort = $('#so-effort').value; };
+      const grab = () => { st.model = $('#so-model').disabled && !(S.info[st.p] || {}).tiers ? st.model : $('#so-model').value.trim(); if ($('#so-effort')) st.effort = $('#so-effort').value; };
       if (a === 'so-p') { grab(); st.p = t.dataset.v; draw(overlay); }
       if (a === 'so-save') { grab(); await api.updateRoom(room.id, { soloProvider: st.p, soloModel: st.model, soloEffort: st.effort }); closeModal(); }
       if (a === 'so-team') { await api.updateRoom(room.id, { mode: 'team' }); closeModal(); toast('팀 방이 되었습니다. 역할을 확인하세요.'); }
