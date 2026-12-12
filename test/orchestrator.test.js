@@ -145,6 +145,40 @@ async function runRoom(mode) {
   console.log('예전 Gemini 경로 처리 통과');
   console.log('기록 파일 보호 통과');
 
+  {
+    // 제미나이(agy): 이번 실행만의 거절 설정, 끊김 이어 하기, 글 조각 답, 예전 agy, 원본 출력 기록
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-agy-'));
+    process.env.AIROOM_LOG_DIR = path.join(d, 'logs');
+    const base = { timeoutMinutes: 1, providers: {} };
+    const lines = [];
+    const run = (env, access = 'read') => { process.env.FAKE_AGY = env; return providers.runAgent('gemini', { prompt: '## 너의 역할: 검토\n봐 주세요', access, cwd: d }, base, { onLine: (l) => lines.push(l) }); };
+    let r = await run('');
+    assert.ok(!r.error, r.error);
+    let calls = fs.readFileSync(path.join(d, 'calls.log'), 'utf8').trim().split('\n');
+    assert.ok(/--settings \S+ --print-timeout 120s/.test(calls[0]), calls[0]);
+    const sf = path.join(os.tmpdir(), 'airoom-check-settings.json');
+    providers.writeAgySessionSettings('read', sf);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(sf, 'utf8')).permissions.deny, ['command(*)', 'write_file(*)']);
+    providers.writeAgySessionSettings('edit', sf);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(sf, 'utf8')).permissions.deny, ['command(*)']);
+    r = await run('deny');
+    assert.ok(!r.error && r.text === '안녕하세요, agy입니다.', JSON.stringify(r));
+    calls = fs.readFileSync(path.join(d, 'calls.log'), 'utf8').trim().split('\n');
+    assert.ok(calls[calls.length - 1].includes('--conversation c9'), '같은 대화를 이어서 다시 실행');
+    r = await run('delta');
+    assert.strictEqual(r.text, '조각으로 온 답');
+    r = await run('old', 'edit');
+    assert.ok(!r.error, r.error);
+    calls = fs.readFileSync(path.join(d, 'calls.log'), 'utf8').trim().split('\n');
+    assert.ok(!calls[calls.length - 1].includes('--settings') && calls[calls.length - 1].includes('--mode accept-edits'));
+    const log = fs.readFileSync(path.join(d, 'logs', 'gemini-last.txt'), 'utf8');
+    assert.ok(log.includes('종료 코드: 2') && log.includes('flag provided but not defined') && log.includes('===== 다시 실행 ====='));
+    assert.ok(lines.some((l) => l.includes('원본 출력:')));
+    process.env.FAKE_AGY = '';
+    delete process.env.AIROOM_LOG_DIR;
+  }
+  console.log('제미나이 빈 답 처리 통과');
+
   const solo = await runRoom('solo');
   assert.strictEqual(solo.room.messages[1].text, '안녕하세요, agy입니다.');
   console.log('\n모든 테스트 통과');

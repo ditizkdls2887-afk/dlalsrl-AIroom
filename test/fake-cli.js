@@ -58,6 +58,23 @@ process.stdin.on('end', () => {
     fs.mkdirSync(day, { recursive: true });
     fs.writeFileSync(path.join(day, `rollout-${Date.now()}.jsonl`), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 18, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 7200 }, secondary: { used_percent: 41, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 * 2 } } } }) + '\n');
   } else {
+    const mode = process.env.FAKE_AGY || '';
+    if (mode === 'old' && (args.includes('--settings') || args.includes('--print-timeout'))) {
+      console.error('flag provided but not defined: -settings'); process.exit(2);
+    }
+    if (mode === 'deny' && !args.includes('--conversation')) {
+      // 허락이 필요한 도구에서 멈춘 실행: 답이 비고 denied_actions 만 있음
+      console.log(JSON.stringify({ event: 'init', conversation_id: 'c9', init: { model: 'gemini-3-pro' } }));
+      console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '', conversation_id: 'c9', denied_actions: ['run_command'] } }));
+      return;
+    }
+    if (mode === 'delta') {
+      // 답이 result 가 아니라 글 조각으로만 온 경우
+      console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', state: 'ACTIVE', text_delta: '조각으로 ' } }));
+      console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', state: 'DONE', text_delta: '온 답' } }));
+      console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '' } }));
+      return;
+    }
     console.log(JSON.stringify({ event: 'init', conversation_id: 'c1', init: { model: 'gemini-3-pro' } }));
     console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_info: { name: 'view_file', parameters: { AbsolutePath: 'index.html' } } } }));
     console.log(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: answer.slice(0, 3) } }));

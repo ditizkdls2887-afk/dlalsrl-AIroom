@@ -445,6 +445,7 @@ if (!gotLock) {
     if (process.platform === 'win32') app.setAppUserModelId('com.dlalsrl.airoom');
     const dataFile = process.env.AIROOM_DATA || path.join(app.getPath('userData'), 'airoom-data.json');
     store = new Store(dataFile);
+    if (!process.env.AIROOM_LOG_DIR) process.env.AIROOM_LOG_DIR = path.join(path.dirname(dataFile), 'logs');
     // 처음 설치했을 때만 예시 방을 넣습니다(기록 파일이 있는데 못 읽은 경우엔 넣지 않음).
     if (!store.existed && !store.data.rooms.length) {
       try {

@@ -207,7 +207,8 @@ function extraArgs(id, settings) {
 /**
  * access: 'read'(읽기만) | 'edit'(폴더 안 파일 수정) | 'full'(명령 실행까지 제한 없이)
  */
-function buildInvocation(id, { model, effort, access, prompt, cwd }, settings, tmpFile) {
+function buildInvocation(id, opts, settings, tmpFile) {
+  const { model, effort, access, prompt, cwd } = opts;
   const cmd = providerCmd(id, settings);
   const args = [];
   let parse;
@@ -239,6 +240,15 @@ function buildInvocation(id, { model, effort, access, prompt, cwd }, settings, t
     if (cwd) args.push('--add-dir', cwd);
     if (access === 'full') args.push('--dangerously-skip-permissions');
     else args.push('--mode', access === 'edit' ? 'accept-edits' : 'plan');
+    if (!opts.agyLegacy) {
+      // 창 없이 돌 때 agy 는 허락이 필요한 도구를 만나면 답 없이 끝납니다.
+      // 이 실행에서만 명령 실행(읽기면 파일 쓰기도)을 '거절'로 정해 두면 그 도구만 실패하고 답은 끝까지 냅니다.
+      const sf = access === 'full' ? null : writeAgySessionSettings(access, tmpFile + '.agy-settings.json');
+      if (sf) args.push('--settings', sf);
+      // 예전 agy 는 기본 5분에 답을 잘랐습니다. 앱의 시간 제한까지 기다리게 합니다.
+      args.push('--print-timeout', `${(settings.timeoutMinutes || 30) * 60 + 60}s`);
+    }
+    if (opts.conversation) args.push('--conversation', opts.conversation);
     if (model) args.push('--model', model);
     parse = parseAgy;
     errorOf = agyError;
@@ -320,13 +330,72 @@ function parseAgy(stdout) {
     if (r.structured_output && typeof r.structured_output === 'object') return JSON.stringify(r.structured_output, null, 2);
     if (typeof r.response === 'string' && r.response.trim()) return r.response.trim();
   }
-  if (r) return '';
-  // result 가 없으면 흘러나온 글을 이어 붙입니다.
-  const text = agyEvents(stdout)
-    .filter((ev) => ev.event === 'step_update' && ev.step_update && typeof ev.step_update.text_delta === 'string')
-    .map((ev) => ev.step_update.text_delta)
-    .join('');
+  // result 에 답이 비어 있으면 흘러나온 답 조각(agent_response)을 이어 붙입니다.
+  const text = agyDeltaText(stdout);
+  if (r) return text;
   return (text || (agyEvents(stdout).length ? '' : stdout)).trim();
+}
+
+function agyDeltaText(stdout) {
+  return agyEvents(stdout)
+    .filter((ev) => ev.event === 'step_update' && ev.step_update && typeof ev.step_update.text_delta === 'string'
+      && (!ev.step_update.step_type || ev.step_update.step_type === 'agent_response'))
+    .map((ev) => ev.step_update.text_delta)
+    .join('')
+    .trim();
+}
+
+// agy 가 이 실행에서 거절한 작업 이름들(result.denied_actions)
+function agyDenied(stdout) {
+  const r = agyResult(stdout);
+  const d = r && r.denied_actions;
+  if (!Array.isArray(d)) return [];
+  return [...new Set(d.map((x) => (typeof x === 'string' ? x : x && (x.name || x.action || x.tool)) || '').filter(Boolean))];
+}
+
+function agyConversation(stdout) {
+  const evs = agyEvents(stdout);
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const ev = evs[i];
+    const id = (ev.result && ev.result.conversation_id) || ev.conversation_id || (ev.init && ev.init.conversation_id);
+    if (id) return String(id);
+  }
+  return null;
+}
+
+// 이번 실행에만 쓰는 agy 설정 파일. 사용자 설정의 허용/거절/물어보기 목록은 그대로 옮기고 거절만 더합니다.
+function agyProfileSettingsPath() {
+  return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+}
+function writeAgySessionSettings(access, file) {
+  let lists = { allow: [], deny: [], ask: [] };
+  const prof = agyProfileSettingsPath();
+  if (fs.existsSync(prof)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(prof, 'utf8').replace(/^\uFEFF/, ''));
+      const p = (j && j.permissions) || {};
+      for (const k of ['allow', 'deny', 'ask']) {
+        if (p[k] == null) continue;
+        if (!Array.isArray(p[k])) return null; // 모양이 낯설면 사용자 설정을 건드리지 않습니다.
+        lists[k] = p[k].slice();
+      }
+    } catch {
+      return null;
+    }
+  }
+  const add = access === 'edit' ? ['command(*)'] : ['command(*)', 'write_file(*)'];
+  for (const a of add) if (!lists.deny.includes(a)) lists.deny.push(a);
+  try {
+    fs.writeFileSync(file, JSON.stringify({ permissions: lists }), 'utf8');
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+const AGY_DENY_NAMES = { run_command: '명령 실행', command: '명령 실행', write_to_file: '파일 쓰기', write_file: '파일 쓰기', replace_file_content: '파일 고치기', read_url_content: '인터넷 읽기', read_url: '인터넷 읽기', execute_url: '인터넷 열기', browser: '브라우저', mcp: '외부 도구' };
+function agyDeniedLabel(list) {
+  return list.map((d) => AGY_DENY_NAMES[d] || AGY_DENY_NAMES[String(d).replace(/\(.*$/, '')] || d).filter((v, i, a) => a.indexOf(v) === i).join(', ');
 }
 
 function agyError(stdout) {
@@ -336,7 +405,12 @@ function agyError(stdout) {
     const e = typeof r.error === 'string' ? r.error : r.error ? JSON.stringify(r.error) : '';
     return `제미나이(Antigravity) 실패: ${e || r.status}`.slice(0, 800);
   }
-  if (!r.response && !r.structured_output) return '제미나이(Antigravity)가 빈 답을 냈습니다. 권한이 막혔을 수 있습니다(권한에서 명령 실행 허용을 확인하세요).';
+  if (r.finished_reason === 'print_timeout') return '제미나이(Antigravity)가 시간이 다 돼서 답을 끝내지 못했습니다. 설정에서 시간 제한을 늘려 보세요.';
+  if (!r.response && !r.structured_output && !agyDeltaText(stdout)) {
+    const denied = agyDenied(stdout);
+    if (denied.length) return `제미나이(Antigravity)가 허락이 필요한 작업(${agyDeniedLabel(denied)})을 하려다 멈춰서 답이 비었습니다. 이 방의 권한을 '전체'로 바꾸면 할 수 있습니다.`;
+    return '제미나이(Antigravity)가 빈 답을 냈습니다.';
+  }
   return null;
 }
 
@@ -396,25 +470,83 @@ function summarizeInput(input) {
   return String(v).slice(0, 200);
 }
 
+// 제미나이 원본 출력(표준 출력·오류 출력·종료 코드)을 파일에 남겨 문제를 볼 수 있게 합니다.
+function redactSecrets(t) {
+  return String(t || '')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, 'ya29.<가림>')
+    .replace(/\bAIza[A-Za-z0-9_-]{16,}/g, 'AIza<가림>')
+    .replace(/\b(access_token|refresh_token|api_key|apikey)(\s*["']?\s*[:=]\s*["']?)([^\s"',;&]+)/gi, '$1$2<가림>')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1<가림>');
+}
+function rawBlock(inv, shown, res) {
+  return [
+    `$ ${inv.cmd} ${shown.join(' ')}`,
+    `종료 코드: ${res.code}${res.timedOut ? ' (시간 초과)' : ''}${res.aborted ? ' (중지)' : ''}${res.error ? ' (' + res.error.message + ')' : ''}`,
+    '----- 표준 출력 -----',
+    redactSecrets(res.stdout).slice(-200000),
+    '----- 오류 출력 -----',
+    redactSecrets(res.stderr).slice(-50000),
+  ].join('\n');
+}
+function writeAgyLog(parts) {
+  try {
+    const dir = process.env.AIROOM_LOG_DIR || path.join(os.tmpdir(), 'airoom-logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'gemini-last.txt');
+    fs.writeFileSync(file, `${new Date().toLocaleString()}\n\n${parts.join('\n\n===== 다시 실행 =====\n\n')}\n`, 'utf8');
+    return file;
+  } catch {
+    return null;
+  }
+}
+
 /** AI 한 번 부르기 */
 async function runAgent(id, opts, settings, hooks = {}) {
   const startedAt = Date.now();
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-  const inv = buildInvocation(id, opts, settings, tmpFile);
-  const shown = inv.args.map((a) => (a === opts.prompt ? '"<지시문>"' : a));
-  hooks.onLine && hooks.onLine(`$ ${inv.cmd} ${shown.join(' ')}`);
-  const res = await runProcess({
-    cmd: inv.cmd,
-    args: inv.args,
-    cwd: opts.cwd,
-    stdin: inv.stdin,
-    onLine: (l, kind) => {
-      const d = kind === 'err' ? l.trim() : describeLine(id, l);
-      if (d && hooks.onLine) hooks.onLine(d);
-    },
-    signal: hooks.signal,
-    timeoutMs: (settings.timeoutMinutes || 30) * 60 * 1000,
-  });
+  const once = async (o) => {
+    const inv = buildInvocation(id, o, settings, tmpFile);
+    const shown = inv.args.map((a) => (a === o.prompt ? '"<지시문>"' : a));
+    hooks.onLine && hooks.onLine(`$ ${inv.cmd} ${shown.join(' ')}`);
+    const res = await runProcess({
+      cmd: inv.cmd,
+      args: inv.args,
+      cwd: o.cwd,
+      stdin: inv.stdin,
+      onLine: (l, kind) => {
+        const d = kind === 'err' ? l.trim() : describeLine(id, l);
+        if (d && hooks.onLine) hooks.onLine(d);
+      },
+      signal: hooks.signal,
+      timeoutMs: (settings.timeoutMinutes || 30) * 60 * 1000,
+    });
+    try { fs.unlinkSync(tmpFile + '.agy-settings.json'); } catch { /* 없음 */ }
+    return { inv, res, shown };
+  };
+  let { inv, res, shown } = await once(opts);
+  let logParts = [];
+  if (id === 'gemini') {
+    logParts.push(rawBlock(inv, shown, res));
+    // 예전 agy 가 새 옵션(--settings, --print-timeout)을 모르면 옵션 없이 한 번 더
+    if (!res.aborted && !res.timedOut && /flag provided but not defined|unknown (flag|option)/i.test(res.stderr + res.stdout) && /settings|print-timeout/i.test(res.stderr + res.stdout)) {
+      hooks.onLine && hooks.onLine('이 agy 는 새 옵션을 몰라서 예전 방식으로 다시 실행합니다.');
+      opts = { ...opts, agyLegacy: true };
+      ({ inv, res, shown } = await once(opts));
+      logParts.push(rawBlock(inv, shown, res));
+    }
+    // 허락이 필요한 작업에서 멈춰 답이 비었으면, 같은 대화를 이어서 그 작업 없이 마무리하게 한 번 더
+    const denied = agyDenied(res.stdout);
+    const conv = agyConversation(res.stdout);
+    if (!res.aborted && !res.timedOut && denied.length && conv && !inv.parse(res.stdout)) {
+      hooks.onLine && hooks.onLine(`허락이 필요한 작업(${agyDeniedLabel(denied)})이 막혀서, 그 작업 없이 이어서 답하게 합니다.`);
+      const note = `방금 작업은 허락이 필요한 도구(${denied.join(', ')})가 이 실행에서 거절되어 중간에 끝났습니다. 그 도구는 실행되지 않았고 다시 시도해도 거절됩니다. 다른 방법으로 우회하지 말고, 그 도구 없이 할 수 있는 일을 마저 한 뒤 원래 요청에 대한 최종 답을 완전하게 써 주세요. 하지 못한 일이 있으면 무엇을 왜 못 했는지도 적어 주세요.`;
+      ({ inv, res, shown } = await once({ ...opts, prompt: note, conversation: conv }));
+      logParts.push(rawBlock(inv, shown, res));
+    }
+    const logFile = writeAgyLog(logParts);
+    hooks.onLine && hooks.onLine(`■ 종료 코드 ${res.code}${logFile ? ` · 원본 출력: ${logFile}` : ''}`);
+    res.logFile = logFile;
+  }
   const text = res.aborted ? '' : inv.parse(res.stdout);
   try { fs.unlinkSync(tmpFile); } catch { /* 없음 */ }
   let error = null;
@@ -424,6 +556,8 @@ async function runAgent(id, opts, settings, hooks = {}) {
   else if (id === 'gemini' && OLD_GEMINI_RE.test(res.stdout + res.stderr)) error = oldGeminiMessage(inv.cmd);
   else if (!text && inv.errorOf && inv.errorOf(res.stdout)) error = inv.errorOf(res.stdout);
   else if (res.code !== 0 && !text) error = (res.stderr || res.stdout || `종료 코드 ${res.code}`).trim().slice(-800);
+  else if (!text && id === 'gemini') error = `제미나이(Antigravity)가 빈 답을 냈습니다(종료 코드 ${res.code}).${res.stderr.trim() ? ' 오류 출력: ' + res.stderr.trim().slice(-300) : ''}`;
+  if (error && id === 'gemini' && res.logFile) error += `\n(원본 출력: ${res.logFile})`;
   let usage = null;
   try {
     usage = parseUsage(id, res.stdout);
@@ -499,4 +633,5 @@ async function hasNpm() {
   return res.code === 0;
 }
 
-module.exports = { isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+module.exports = {
+  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

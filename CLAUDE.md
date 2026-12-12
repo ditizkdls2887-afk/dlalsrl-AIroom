@@ -27,7 +27,7 @@ AI별 실행 방식 (바꿀 때는 `src/providers.js`의 `buildInvocation`):
 
 - 클로드: `claude -p --output-format stream-json --verbose`, 지시는 stdin. 권한: 읽기 `--permission-mode default`(+편집 도구 막기), 수정 `acceptEdits`, 전체 `--dangerously-skip-permissions`.
 - 코덱스: `codex exec --json --sandbox read-only|workspace-write ... -`, 지시는 stdin, 마지막 답은 `--output-last-message` 파일.
-- 제미나이: Antigravity CLI `agy -p "<지시>" --output-format stream-json --add-dir <방 폴더> --mode plan|accept-edits`. 실행 파일은 `%LOCALAPPDATA%\agy\bin\agy.exe`를 먼저 찾고 cmd.exe 없이 바로 실행합니다. 지시가 2만 자를 넘거나 cmd.exe를 거쳐야 하면 `-p` 없이 stdin으로 넘깁니다. 내부 id는 설정 호환을 위해 `gemini` 그대로입니다. 남은 한도는 `agy -p /usage --output-format json`(토큰을 쓰지 않음)으로 읽습니다.
+- 제미나이: Antigravity CLI `agy -p "<지시>" --output-format stream-json --add-dir <방 폴더> --mode plan|accept-edits`. 실행 파일은 `%LOCALAPPDATA%\agy\bin\agy.exe`를 먼저 찾고 cmd.exe 없이 바로 실행합니다. 지시가 2만 자를 넘거나 cmd.exe를 거쳐야 하면 `-p` 없이 stdin으로 넘깁니다. 내부 id는 설정 호환을 위해 `gemini` 그대로입니다. 남은 한도는 `agy -p /usage --output-format json`(토큰을 쓰지 않음)으로 읽습니다. 창 없이 돌면 agy는 허락이 필요한 도구에서 답 없이 끝나므로(결과의 `denied_actions`), 읽기·수정 권한일 때 이번 실행용 `--settings` 파일로 명령 실행(읽기는 파일 쓰기도)을 거절로 정하고 `--print-timeout`을 앱 시간 제한에 맞춥니다. 그래도 거절로 끊기면 `--conversation <id>`로 한 번 이어서 답하게 합니다. 예전 agy가 이 옵션을 모르면 옵션 없이 다시 실행합니다. 원본 출력은 `%APPDATA%\AIroom\logs\gemini-last.txt`.
 
 ## 규칙
 
@@ -63,3 +63,4 @@ npm test       # 가짜 CLI로 팀 흐름·로그인·사용량·작업 종류 �
 - 2026-12-12 · 클로드 · 예전 Gemini CLI 경로 무시(저장된 값 정리), agy 위치 더 찾기, AI 관리 창에 실행 프로그램 경로 표시, 예전 CLI 오류를 한국어 안내로
 - 2026-12-12 · 클로드 · 기록 파일 보호: 못 읽으면 다시 시도·원본 복사·덮어쓰지 않음, 하루 한 번 backups 폴더에 복사, 예시 방은 처음 설치 때만
 - 2026-12-12 · 클로드 · 화면을 0.2.10 그대로 되돌림(AI 관리 창 경로 줄·설정 칸 안내 글 뺌), 기록 보호와 agy 경로 고침은 유지
+- 2026-12-12 · 클로드 · 제미나이 빈 답 고침: 이번 실행만 명령 거절 설정·시간 제한 옵션, 거절로 끊기면 이어서 답하기, 글 조각 답 읽기, 원본 출력 기록(logs\gemini-last.txt)
