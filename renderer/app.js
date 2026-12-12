@@ -316,11 +316,11 @@ function appendLog(roomId, entry) {
 
 /* ---------------- right panel ---------------- */
 const MINIROOM_SLOTS = {
-  lead: { x: 24, y: 77.5, flip: true, z: 3 },
-  design: { x: 40.5, y: 66.5, flip: false, z: 1 },
-  build: { x: 58.5, y: 66, flip: true, z: 2 },
-  review: { x: 74, y: 76.5, flip: true, z: 4 },
-  solo: { x: 50, y: 79, flip: false, z: 3, solo: true },
+  lead: { x: 24, y: 86, flip: true, z: 3 },
+  design: { x: 40, y: 58.5, flip: false, z: 1 },
+  build: { x: 61, y: 58.5, flip: true, z: 2 },
+  review: { x: 78, y: 86.5, flip: true, z: 4 },
+  solo: { x: 50, y: 84, flip: false, z: 3, solo: true },
 };
 const STATE_LABEL = { working: '일하는 중', waiting: '기다리는 중', idle: '쉬는 중', off: '쓰지 않음' };
 
@@ -343,7 +343,7 @@ function officeSvg(room) {
       const tip = `${roleLabel} · ${pName(d.provider)} (${STATE_LABEL[st] || ''})`;
       return `<div class="mr-char ${st} ${slot.solo ? 'is-solo' : ''}" data-prov="${prov}" style="left:${slot.x}%;top:${slot.y}%;z-index:${slot.z}" title="${esc(tip)}">
         <div class="mr-bub ${prov}">
-          ${icon(ROLE_ICON[d.key] || 'chat', 11)}
+          ${icon(ROLE_ICON[d.key] || 'chat', 12)}
           <span class="mr-dot ${st}"></span>
         </div>
         <div class="mr-sprite-wrap">
