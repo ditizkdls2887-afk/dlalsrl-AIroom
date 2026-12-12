@@ -323,6 +323,7 @@ const MINIROOM_SLOTS = {
   solo: { x: 50, y: 84, flip: false, z: 3, solo: true },
 };
 const STATE_LABEL = { working: '일하는 중', waiting: '기다리는 중', idle: '쉬는 중', off: '쓰지 않음' };
+const WORKING_LABEL = { lead: '정리중…', design: '설계중…', build: '작업중…', review: '검토중…', solo: '작업중…' };
 
 function officeSvg(room) {
   const act = S.activity[room.id] || {};
@@ -341,9 +342,11 @@ function officeSvg(room) {
       const prov = ['claude', 'codex', 'gemini'].includes(d.provider) ? d.provider : 'claude';
       const roleLabel = ROLE_LABEL[d.key] || '';
       const tip = `${roleLabel} · ${pName(d.provider)} (${STATE_LABEL[st] || ''})`;
-      return `<div class="mr-char ${st} ${slot.solo ? 'is-solo' : ''}" data-prov="${prov}" style="left:${slot.x}%;top:${slot.y}%;z-index:${slot.z}" title="${esc(tip)}">
-        <div class="mr-bub ${prov}">
+      const bubText = st === 'working' ? `<span class="mr-bub-text">${WORKING_LABEL[d.key] || '작업중…'}</span>` : '';
+      return `<div class="mr-char ${st} ${slot.solo ? 'is-solo' : ''}" data-prov="${prov}" style="left:${slot.x}%;top:${slot.y}%;z-index:${st === 'working' ? 10 : slot.z}" title="${esc(tip)}">
+        <div class="mr-bub ${prov} ${st === 'working' ? 'working' : ''}">
           ${icon(ROLE_ICON[d.key] || 'chat', 12)}
+          ${bubText}
           <span class="mr-dot ${st}"></span>
         </div>
         <div class="mr-sprite-wrap">
