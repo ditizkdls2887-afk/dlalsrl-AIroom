@@ -315,54 +315,49 @@ function appendLog(roomId, entry) {
 }
 
 /* ---------------- right panel ---------------- */
+const MINIROOM_SLOTS = {
+  lead: { x: 24, y: 77.5, flip: true, z: 3 },
+  design: { x: 40.5, y: 66.5, flip: false, z: 1 },
+  build: { x: 58.5, y: 66, flip: true, z: 2 },
+  review: { x: 74, y: 76.5, flip: true, z: 4 },
+  solo: { x: 50, y: 79, flip: false, z: 3, solo: true },
+};
+const STATE_LABEL = { working: '일하는 중', waiting: '기다리는 중', idle: '쉬는 중', off: '쓰지 않음' };
+
 function officeSvg(room) {
   const act = S.activity[room.id] || {};
   const running = S.running.has(room.id);
   const desks = room.mode === 'solo'
-    ? [{ key: 'solo', provider: room.soloProvider, x: 0, y: 0 }]
-    : ROLES.map((r, i) => ({ key: r.key, provider: room.roles[r.key].provider, off: r.key === 'design' && !room.roles.design.enabled, x: i % 2, y: Math.floor(i / 2) }));
-  const iso = (gx, gy) => [160 + (gx - gy) * 62, 108 + (gx + gy) * 31];
-  const colors = { claude: '#d9622f', codex: '#346eea', gemini: '#8250e6' };
-  const stateColor = { working: '#1e9e52', waiting: '#d99a16' };
-  const deskSvg = desks
+    ? [{ key: 'solo', provider: room.soloProvider, off: false }]
+    : ROLES.map((r) => ({
+        key: r.key,
+        provider: room.roles[r.key].provider,
+        off: r.key === 'design' && !room.roles.design.enabled,
+      }));
+  const chars = desks
     .map((d) => {
-      const [cx, cy] = room.mode === 'solo' ? [160, 128] : iso(d.x, d.y);
+      const slot = MINIROOM_SLOTS[d.key] || MINIROOM_SLOTS.solo;
       const st = d.off ? 'off' : act[d.key] || (running ? 'waiting' : 'idle');
-      const c = colors[d.provider] || '#888';
-      const bob = st === 'working' ? '<animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0" dur=".8s" repeatCount="indefinite"/>' : '';
-      const roleIcon = { lead: 'M-4 5V-5h7l-1.5 2.5L3 0h-7', design: 'M-5-4h10v8h-10zM-5-1h10', build: 'M-5 5l6-6M0-4l3-2 3 3-2 3z', review: 'M-1-1m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0M2 2l3.5 3.5', solo: 'M-5-4h10v6h-6l-4 3z' }[d.key];
-      return `<g opacity="${d.off ? 0.35 : 1}">
-        <!-- desk -->
-        <path d="M${cx - 34} ${cy} l34 -17 l34 17 l-34 17z" fill="#e9dccb" stroke="#bfae96"/>
-        <path d="M${cx - 34} ${cy} v8 l34 17 v-8z" fill="#d4c3ab"/><path d="M${cx + 34} ${cy} v8 l-34 17 v-8z" fill="#c7b59c"/>
-        <path d="M${cx + 2} ${cy - 4} l18 -9 v-13 l-18 9z" fill="#3b3f46"/>
-        <!-- robot -->
-        <g>${bob}
-          <rect x="${cx - 20}" y="${cy - 30}" width="16" height="18" rx="5" fill="#fff" stroke="#9a9aa3"/>
-          <circle cx="${cx - 12}" cy="${cy - 38}" r="9" fill="#fff" stroke="#9a9aa3"/>
-          <rect x="${cx - 18}" y="${cy - 41}" width="12" height="6" rx="3" fill="${c}"/>
-          <circle cx="${cx - 12}" cy="${cy - 50}" r="2" fill="${c}"/>
-        </g>
-        <!-- bubble -->
-        <g transform="translate(${cx + 18} ${cy - 54})">
-          <rect x="-13" y="-11" width="34" height="22" rx="11" fill="#fff" stroke="#c9c9cf"/>
-          <path d="${roleIcon}" fill="none" stroke="#333" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(-1 0)"/>
-          <circle cx="12" cy="0" r="3.2" fill="${st === 'off' ? '#ccc' : stateColor[st] || '#bbb'}">${st === 'working' ? '<animate attributeName="opacity" values="1;.2;1" dur="1s" repeatCount="indefinite"/>' : ''}</circle>
-        </g>
-      </g>`;
+      const prov = ['claude', 'codex', 'gemini'].includes(d.provider) ? d.provider : 'claude';
+      const roleLabel = ROLE_LABEL[d.key] || '';
+      const tip = `${roleLabel} · ${pName(d.provider)} (${STATE_LABEL[st] || ''})`;
+      return `<div class="mr-char ${st} ${slot.solo ? 'is-solo' : ''}" data-prov="${prov}" style="left:${slot.x}%;top:${slot.y}%;z-index:${slot.z}" title="${esc(tip)}">
+        <div class="mr-bub ${prov}">
+          ${icon(ROLE_ICON[d.key] || 'chat', 11)}
+          <span class="mr-dot ${st}"></span>
+        </div>
+        <div class="mr-sprite-wrap">
+          <img class="mr-sprite ${slot.flip ? 'flip' : ''}" src="assets/office/minimi-${prov}.png" alt="${esc(pName(d.provider))}" draggable="false">
+        </div>
+        <div class="mr-tag"><span class="dot ${prov}"></span>${esc(pName(d.provider))}</div>
+      </div>`;
     })
     .join('');
-  return `<svg viewBox="0 -25 320 225" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="오피스">
-    <path d="M20 112 L160 42 L160 -20 L20 50z" fill="#e8e0d4"/>
-    <path d="M160 42 L300 112 L300 50 L160 -20z" fill="#ddd3c4"/>
-    <path d="M50 72 L90 52 L90 32 L50 52z" fill="#9cc6d8" opacity=".75"/>
-    <path d="M210 47 L250 67 L250 42 L210 22z" fill="#9cc6d8" opacity=".75"/>
-    <path d="M20 112 L160 42 L300 112 L160 182z" fill="#d7b48a"/>
-    <path d="M20 112 L160 182 v8 L20 120z" fill="#b8936a"/><path d="M300 112 L160 182 v8 L300 120z" fill="#a8845c"/>
-    <path d="M90 112 L160 77 L230 112 L160 147z" fill="#7fa79a" opacity=".55"/>
-    <circle cx="268" cy="84" r="9" fill="#8fbf86"/><rect x="264" y="90" width="8" height="10" fill="#b07a52"/>
-    ${deskSvg}
-  </svg>`;
+  return `<div class="miniroom" role="img" aria-label="오피스">
+    <img class="mr-bg mr-bg-light" src="assets/office/room-light.png" alt="" draggable="false">
+    <img class="mr-bg mr-bg-dark" src="assets/office/room-dark.png" alt="" draggable="false">
+    ${chars}
+  </div>`;
 }
 
 function renderPanel() {
