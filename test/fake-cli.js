@@ -80,6 +80,9 @@ process.stdin.on('end', () => {
     if (mode === 'old' && (args.includes('--settings') || args.includes('--print-timeout'))) {
       console.error('flag provided but not defined: -settings'); process.exit(2);
     }
+    // 공백이 있는 설정 경로도 한 인자로 전달되어 실제로 열리는지 확인합니다.
+    const settingsIndex = args.indexOf('--settings');
+    if (settingsIndex >= 0) JSON.parse(fs.readFileSync(args[settingsIndex + 1], 'utf8'));
     if (mode === 'deny' && !args.includes('--conversation')) {
       // 허락이 필요한 도구에서 멈춘 실행: 답이 비고 denied_actions 만 있음
       console.log(JSON.stringify({ event: 'init', conversation_id: 'c9', init: { model: 'gemini-3-pro' } }));

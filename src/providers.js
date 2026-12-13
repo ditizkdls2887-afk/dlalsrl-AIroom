@@ -28,6 +28,11 @@ const PROVIDERS = {
     defaultCmd: 'codex',
     npmPackage: '@openai/codex',
     modelSuggestions: [],
+    // 직접 고를 수 있는 지정 모델(구독 계정 그대로 -m 으로 넘김). 추론 수준도 함께 넘깁니다.
+    models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2 아스트라' },
+    ],
     // 코덱스는 모델 이름 대신 추론 수준으로 가볍게/세게 돌립니다(로그인한 계정의 기본 모델 그대로).
     tiers: { light: { effort: 'low' }, normal: { effort: 'medium' }, strong: { effort: 'high' } },
     supportsEffort: true,
@@ -57,6 +62,34 @@ function resolveTier(id, model, effort) {
 }
 
 const PROVIDER_IDS = Object.keys(PROVIDERS);
+
+// 저장·실행 전에 모델 값을 정리합니다. 잘못된 값은 ''(기본 모델)로 돌립니다.
+// - 공백·특수문자·'-'로 시작하는 값(옵션으로 오인될 수 있음)은 버림
+// - 다른 AI 전용 모델(예: 클로드에 남은 gpt-6.3-astra)은 버림
+const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,79}$/;
+function cleanModel(id, model) {
+  const m = String(model == null ? '' : model).trim();
+  if (!m || !PROVIDERS[id]) return '';
+  if (m.startsWith('tier:')) return PROVIDERS[id].tiers && PROVIDERS[id].tiers[m.slice(5)] ? m : '';
+  if (!SAFE_MODEL_RE.test(m)) return '';
+  const own = (PROVIDERS[id].models || []).some((x) => x.id === m);
+  if (own) return m;
+  // 코덱스는 목록에 있는 지정 모델만 받습니다(오타·클로드의 opus 등은 기본 모델로).
+  if (id === 'codex') return '';
+  const other = PROVIDER_IDS.some((o) => o !== id && (PROVIDERS[o].models || []).some((x) => x.id === m));
+  if (other || (id !== 'codex' && /^gpt-/i.test(m))) return '';
+  return m;
+}
+
+// 코덱스가 모델을 못 쓴다고 하면 원인과 해결 방법을 한국어로 덧붙입니다.
+const CODEX_MODEL_ERR_RE = /model[^\n]{0,120}(not supported|not found|does not exist|unknown|unavailable|not available|missing)|(unsupported|unknown|invalid) model|model_not_found/i;
+function codexModelHint(text, model) {
+  if (!CODEX_MODEL_ERR_RE.test(String(text || ''))) return '';
+  return `코덱스가 이 모델${model ? `(${model})` : ''}을 쓰지 못했습니다.\n` +
+    '- Codex CLI 가 오래됐으면 업데이트하세요: npm install -g @openai/codex@latest (GPT-6.3 아스트라는 0.177.1 이상)\n' +
+    '- 구독 플랜에서 이 모델이 열려 있는지 터미널에서 codex 실행 후 /model 로 확인하세요.\n' +
+    '- 안 되면 역할(또는 1:1 AI) 창에서 모델을 "기본 모델"로 바꾸세요.';
+}
 
 // cmd.exe 로 넘길 때 공백·특수문자가 든 인자를 감쌉니다.
 function quoteArg(a) {
@@ -150,10 +183,10 @@ function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
       lines.forEach((l) => onLine && onLine(l, 'err'));
     });
     child.on('error', (err) => finish({ code: -1, stdout, stderr: stderr + String(err), error: err }));
-    child.on('close', (code) => {
+    child.on('close', (code, sig) => {
       if (buf && onLine) onLine(buf, 'out');
       if (ebuf && onLine) onLine(ebuf, 'err');
-      finish({ code, stdout, stderr });
+      finish({ code, signal: sig || null, stdout, stderr });
     });
     if (stdin != null) {
       child.stdin.on('error', () => {});
@@ -214,7 +247,27 @@ const isDirectExe = (cmd) => IS_WIN && /\.(exe|com)$/i.test(cmd) && path.isAbsol
 
 function extraArgs(id, settings) {
   const s = (settings.providers && settings.providers[id]) || {};
-  return splitArgs(s.extraArgs);
+  const args = splitArgs(s.extraArgs);
+  if (id !== 'codex') return args;
+
+  // 공통 설정에 남아 있는 모델 지정은 방·역할의 선택(기본 모델 포함)을 덮어쓸 수 없습니다.
+  const kept = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-m' || arg === '--model') {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) i++;
+      continue;
+    }
+    if (arg.startsWith('-m') || arg.startsWith('--model=')) continue;
+    const separate = arg === '-c' || arg === '--config';
+    const config = separate ? args[i + 1] : arg.match(/^(?:-c=?|--config=)(.+)$/)?.[1];
+    if (/^\s*["']?model["']?\s*=/.test(config || '')) {
+      if (separate) i++;
+      continue;
+    }
+    kept.push(arg);
+  }
+  return kept;
 }
 
 /**
@@ -234,6 +287,7 @@ function buildInvocation(id, opts, settings, tmpFile) {
     else args.push('--permission-mode', 'default', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
     if (model) args.push('--model', model);
     parse = parseClaude;
+    errorOf = claudeError;
   } else if (id === 'codex') {
     args.push('exec', '--skip-git-repo-check', '--json');
     if (access === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
@@ -242,6 +296,7 @@ function buildInvocation(id, opts, settings, tmpFile) {
     if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
     args.push('--output-last-message', tmpFile);
     parse = (out) => parseCodex(out, tmpFile);
+    errorOf = codexError;
   } else if (id === 'gemini') {
     // Antigravity CLI: agy -p "<지시>" --output-format stream-json
     // 지시가 너무 길거나 cmd.exe 를 거쳐야 하면 -p 없이 stdin 으로 넘깁니다(이때도 같은 출력 모드).
@@ -272,40 +327,99 @@ function buildInvocation(id, opts, settings, tmpFile) {
 }
 
 function parseClaude(stdout) {
-  let result = null;
-  const texts = [];
+  // stream-json의 assistant는 진행 중에도 여러 번 옵니다. 마지막 result만 답으로 씁니다.
+  let result = '';
   for (const line of stdout.split(/\r?\n/)) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
     try {
       const ev = JSON.parse(t);
-      if (ev.type === 'result' && typeof ev.result === 'string') result = ev.result;
-      if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
-        for (const c of ev.message.content) if (c.type === 'text' && c.text) texts.push(c.text);
+      if (ev.type === 'result') {
+        result = !ev.is_error && !/^error/.test(ev.subtype) && typeof ev.result === 'string' ? ev.result : '';
       }
     } catch { /* JSON 아님 */ }
   }
-  if (result != null) return result.trim();
-  if (texts.length) return texts[texts.length - 1].trim();
-  return stdout.trim();
+  return result.trim();
 }
 
-function parseCodex(stdout, tmpFile) {
-  try {
-    const t = fs.readFileSync(tmpFile, 'utf8').trim();
-    if (t) return t;
-  } catch { /* 파일 없음 */ }
-  let last = '';
-  for (const line of stdout.split(/\r?\n/)) {
+// 클로드 stream-json 의 최종 결과가 오류(is_error / subtype: error_*)이면 한 줄 오류로 꺼냅니다.
+function claudeError(stdout) {
+  let msg = null;
+  for (const line of String(stdout || '').split(/\r?\n/)) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
     try {
       const ev = JSON.parse(t);
-      const item = ev.item || (ev.msg && ev.msg.type === 'agent_message' ? ev.msg : null);
-      if (item && (item.type === 'agent_message' || item.item_type === 'agent_message')) last = item.text || item.message || last;
+      if (ev.type !== 'result') continue;
+      if (ev.is_error || /^error/.test(String(ev.subtype || ''))) {
+        const e = (typeof ev.result === 'string' && ev.result.trim()) || (ev.error && (ev.error.message || String(ev.error))) || ev.subtype || 'API 오류';
+        msg = `클로드 실행 실패: ${e}`.slice(0, 800);
+      } else msg = null; // 오류 뒤 다시 정상 결과로 끝나면 정상
     } catch { /* JSON 아님 */ }
   }
-  return (last || stdout).trim();
+  return msg;
+}
+
+function parseCodex(_stdout, tmpFile) {
+  // turn.completed가 있어도 표준 출력의 agent_message는 진행 글일 수 있습니다.
+  // --output-last-message 파일에서만 최종 답을 읽습니다.
+  try {
+    return fs.readFileSync(tmpFile, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+// 코덱스 --json 출력의 오류 이벤트(type: error / turn.failed)를 한 줄 오류로 꺼냅니다.
+function codexError(stdout) {
+  let msg = '';
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(t);
+      const m = ev.msg && ev.msg.type === 'error' ? ev.msg : null;
+      if (ev.type === 'error' || ev.type === 'turn.failed' || m) {
+        const e = (m && m.message) || ev.message || (ev.error && (ev.error.message || (typeof ev.error === 'string' ? ev.error : JSON.stringify(ev.error)))) || '';
+        if (e) msg = String(e);
+        else if (!msg) msg = JSON.stringify(ev);
+      }
+    } catch { /* JSON 아님 */ }
+  }
+  return msg ? `코덱스 실행 실패: ${msg}`.slice(0, 800) : null;
+}
+
+// 코덱스 실행이 최종적으로 실패했는지 봅니다.
+// - 마지막 결과 이벤트가 turn.failed / error 이면 실패(진행 글 뒤 최종 오류만 오고 끝난 경우 포함)
+// - JSON 이벤트가 있는데 끝맺음(turn.completed / 예전 task_complete)이 없으면 종료 코드와 상관없이 실패
+//   (진행 글만 남기고 끝난 경우, 0 으로 끝났어도 답이 끝나지 않은 것으로 봅니다)
+// - 이벤트가 하나도 없으면 비정상 종료(code !== 0)나 강제 종료(code == null)일 때만 실패
+// 오류 뒤 재시도해 agent_message·turn.completed 로 끝나면 성공으로 봅니다.
+function codexFailed(stdout, code) {
+  let last = '';
+  let completed = false;
+  let events = 0;
+  let broken = false;
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    let ev;
+    try { ev = JSON.parse(t); } catch { broken = true; continue; } // 깨진 JSON 줄
+    {
+      const mtype = ev.msg && ev.msg.type;
+      if (!ev.type && !mtype) continue; // 이벤트가 아닌 JSON(설정 요약 등)
+      events++;
+      const item = ev.item || (mtype === 'agent_message' ? ev.msg : null);
+      if (ev.type === 'turn.completed' || mtype === 'task_complete') { last = 'ok'; completed = true; }
+      else if (ev.type === 'turn.failed' || ev.type === 'error' || mtype === 'error') last = 'fail';
+      else if (item && (item.type === 'agent_message' || item.item_type === 'agent_message')) last = 'ok';
+    }
+  }
+  if (last === 'fail') return true;
+  if (broken) return true; // --json 출력이 깨졌으면 답을 믿을 수 없어 실패로 봅니다
+  if (events) return !completed;
+  if (code === null || code === undefined) return true;
+  return code !== 0;
 }
 
 // 인자로 지시를 넘겨도 되는지: cmd.exe 를 거치지 않고, 윈도우 명령줄 한도(32767자) 안일 때만
@@ -332,30 +446,41 @@ function agyResult(stdout) {
   for (let i = evs.length - 1; i >= 0; i--) {
     const ev = evs[i];
     if (ev.event === 'result' && ev.result) return ev.result;
-    if (!ev.event && (ev.status || ev.response != null)) return ev; // json 형식 한 덩어리
+    if ((!ev.event || ev.event === 'result') && (ev.status || ev.finished_reason || ev.response != null)) return ev;
   }
+  return null;
+}
+
+function agyFailure(r) {
+  if (!r) return null;
+  if (r.status && r.status !== 'SUCCESS' && r.status !== 'OK') {
+    const e = typeof r.error === 'string' ? r.error : r.error ? JSON.stringify(r.error) : '';
+    return `제미나이(Antigravity) 실패: ${e || r.status}`.slice(0, 800);
+  }
+  if (r.finished_reason === 'print_timeout') return '제미나이(Antigravity)가 시간이 다 돼서 답을 끝내지 못했습니다. 설정에서 시간 제한을 늘려 보세요.';
   return null;
 }
 
 function parseAgy(stdout) {
   const r = agyResult(stdout);
-  if (r && (r.status === 'SUCCESS' || r.status === 'OK' || !r.status)) {
-    if (r.structured_output && typeof r.structured_output === 'object') return JSON.stringify(r.structured_output, null, 2);
-    if (typeof r.response === 'string' && r.response.trim()) return r.response.trim();
-  }
-  // result 에 답이 비어 있으면 흘러나온 답 조각(agent_response)을 이어 붙입니다.
-  const text = agyDeltaText(stdout);
-  if (r) return text;
-  return (text || (agyEvents(stdout).length ? '' : stdout)).trim();
+  if (!r || agyFailure(r)) return '';
+  if (r.structured_output && typeof r.structured_output === 'object') return JSON.stringify(r.structured_output, null, 2);
+  if (typeof r.response === 'string' && r.response.trim()) return r.response.trim();
+  // 일부 버전은 성공 결과와 함께 답을 조각으로만 보냅니다. 완료된 답만 복원합니다.
+  return (r.status === 'SUCCESS' || r.status === 'OK') && !r.denied_actions?.length ? agyDeltaText(stdout) : '';
 }
 
 function agyDeltaText(stdout) {
-  return agyEvents(stdout)
-    .filter((ev) => ev.event === 'step_update' && ev.step_update && typeof ev.step_update.text_delta === 'string'
-      && (!ev.step_update.step_type || ev.step_update.step_type === 'agent_response'))
-    .map((ev) => ev.step_update.text_delta)
-    .join('')
-    .trim();
+  let text = '';
+  let done = false;
+  for (const ev of agyEvents(stdout)) {
+    const step = ev.step_update;
+    if (ev.event !== 'step_update' || step?.step_type !== 'agent_response') continue;
+    if (done) text = '';
+    if (typeof step.text_delta === 'string') text += step.text_delta;
+    done = step.state === 'DONE';
+  }
+  return done ? text.trim() : '';
 }
 
 // agy 가 이 실행에서 거절한 작업 이름들(result.denied_actions)
@@ -414,12 +539,9 @@ function agyDeniedLabel(list) {
 function agyError(stdout) {
   const r = agyResult(stdout);
   if (!r) return null;
-  if (r.status && r.status !== 'SUCCESS' && r.status !== 'OK') {
-    const e = typeof r.error === 'string' ? r.error : r.error ? JSON.stringify(r.error) : '';
-    return `제미나이(Antigravity) 실패: ${e || r.status}`.slice(0, 800);
-  }
-  if (r.finished_reason === 'print_timeout') return '제미나이(Antigravity)가 시간이 다 돼서 답을 끝내지 못했습니다. 설정에서 시간 제한을 늘려 보세요.';
-  if (!r.response && !r.structured_output && !agyDeltaText(stdout)) {
+  const failure = agyFailure(r);
+  if (failure) return failure;
+  if (!parseAgy(stdout)) {
     const denied = agyDenied(stdout);
     if (denied.length) return `제미나이(Antigravity)가 허락이 필요한 작업(${agyDeniedLabel(denied)})을 하려다 멈춰서 답이 비었습니다. 이 방의 권한을 '전체'로 바꾸면 할 수 있습니다.`;
     return '제미나이(Antigravity)가 빈 답을 냈습니다.';
@@ -517,7 +639,7 @@ function writeAgyLog(parts) {
 async function runAgent(id, opts, settings, hooks = {}) {
   const startedAt = Date.now();
   let streamedLimits = false;
-  opts = { ...opts, ...resolveTier(id, opts.model, opts.effort) };
+  opts = { ...opts, ...resolveTier(id, cleanModel(id, opts.model), opts.effort) };
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const once = async (o) => {
     const inv = buildInvocation(id, o, settings, tmpFile);
@@ -559,7 +681,7 @@ async function runAgent(id, opts, settings, hooks = {}) {
     // 허락이 필요한 작업에서 멈춰 답이 비었으면, 같은 대화를 이어서 그 작업 없이 마무리하게 한 번 더
     const denied = agyDenied(res.stdout);
     const conv = agyConversation(res.stdout);
-    if (!res.aborted && !res.timedOut && denied.length && conv && !inv.parse(res.stdout)) {
+    if (!res.aborted && !res.timedOut && denied.length && conv && !agyFailure(agyResult(res.stdout)) && !inv.parse(res.stdout)) {
       hooks.onLine && hooks.onLine(`허락이 필요한 작업(${agyDeniedLabel(denied)})이 막혀서, 그 작업 없이 이어서 답하게 합니다.`);
       const note = `방금 작업은 허락이 필요한 도구(${denied.join(', ')})가 이 실행에서 거절되어 중간에 끝났습니다. 그 도구는 실행되지 않았고 다시 시도해도 거절됩니다. 다른 방법으로 우회하지 말고, 그 도구 없이 할 수 있는 일을 마저 한 뒤 원래 요청에 대한 최종 답을 완전하게 써 주세요. 하지 못한 일이 있으면 무엇을 왜 못 했는지도 적어 주세요.`;
       ({ inv, res, shown } = await once({ ...opts, prompt: note, conversation: conv }));
@@ -569,16 +691,32 @@ async function runAgent(id, opts, settings, hooks = {}) {
     hooks.onLine && hooks.onLine(`■ 종료 코드 ${res.code}${logFile ? ` · 원본 출력: ${logFile}` : ''}`);
     res.logFile = logFile;
   }
-  const text = res.aborted ? '' : inv.parse(res.stdout);
+  // 코덱스가 진행 메시지를 낸 뒤 최종 실패하면, 앞선 진행 글을 답으로 쓰지 않고 오류를 우선합니다.
+  const codexFail = id === 'codex' && !res.aborted && !res.timedOut && !(res.error && res.error.code === 'ENOENT') && codexFailed(res.stdout, res.code);
+  // 모든 AI: 비정상 종료(종료 코드 0 이 아님·강제 종료)나 클로드 API 오류면 앞선 진행 글을 답으로 쓰지 않습니다.
+  const ranOk = !res.aborted && !res.timedOut && !(res.error && res.error.code === 'ENOENT');
+  const exitFail = ranOk && res.code !== 0;
+  const claudeFail = ranOk && id === 'claude' && !!claudeError(res.stdout);
+  const text = !ranOk || codexFail || exitFail || claudeFail ? '' : inv.parse(res.stdout);
   try { fs.unlinkSync(tmpFile); } catch { /* 없음 */ }
+  const errOut = String(res.stderr || '').trim();
+  const outText = String(res.stdout || '').trim();
   let error = null;
   if (res.aborted) error = '중지했습니다.';
   else if (res.timedOut) error = `시간 제한(${settings.timeoutMinutes || 30}분)을 넘겨 멈췄습니다.`;
   else if (res.error && res.error.code === 'ENOENT') error = `${PROVIDERS[id].label} 프로그램을 찾지 못했습니다. 내 AI에서 설치하세요.`;
   else if (id === 'gemini' && OLD_GEMINI_RE.test(res.stdout + res.stderr)) error = oldGeminiMessage(inv.cmd);
   else if (!text && inv.errorOf && inv.errorOf(res.stdout)) error = inv.errorOf(res.stdout);
-  else if (res.code !== 0 && !text) error = (res.stderr || res.stdout || `종료 코드 ${res.code}`).trim().slice(-800);
-  else if (!text && id === 'gemini') error = `제미나이(Antigravity)가 빈 답을 냈습니다(종료 코드 ${res.code}).${res.stderr.trim() ? ' 오류 출력: ' + res.stderr.trim().slice(-300) : ''}`;
+  else if (res.signal && !text) error = `${PROVIDERS[id].label}가 중간에 강제 종료됐습니다(${res.signal}).${errOut ? ' 오류 출력: ' + errOut.slice(-300) : ''}`;
+  else if (codexFail) error = `코덱스가 답을 끝맺지 못하고 멈췄습니다(종료 코드 ${res.code}). 진행 중 메시지는 답으로 쓰지 않았습니다.${errOut ? ' 오류 출력: ' + errOut.slice(-300) : ''}`;
+  else if (res.code !== 0 && !text) error = (errOut || outText || `${PROVIDERS[id].label}가 종료 코드 ${res.code}로 끝났습니다.`).slice(-800);
+  else if (!text && id === 'codex') error = `코덱스 최종 답 파일이 비었거나 읽을 수 없습니다. 진행 글은 답으로 쓰지 않았습니다.${errOut ? ' 오류 출력: ' + errOut.slice(-300) : ''}`;
+  else if (!text && id === 'gemini') error = `제미나이(Antigravity)가 빈 답을 냈습니다(종료 코드 ${res.code}).${errOut ? ' 오류 출력: ' + errOut.slice(-300) : ''}`;
+  else if (!text) error = `${PROVIDERS[id].label}가 빈 답을 냈습니다(종료 코드 ${res.code}).${errOut ? ' 오류 출력: ' + errOut.slice(-300) : ''}`;
+  if (error && id === 'codex' && !res.aborted && !res.timedOut) {
+    const hint = codexModelHint(res.stderr + '\n' + res.stdout, opts.model);
+    if (hint) error = `${hint}\n\n원래 오류: ${error.slice(-400)}`;
+  }
   if (error && id === 'gemini' && res.logFile) error += `\n(원본 출력: ${res.logFile})`;
   let usage = null;
   try {
@@ -684,4 +822,4 @@ async function hasNpm() {
 
 module.exports = {
   claudeProfile,
-  resolveTier,  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, claudeQuota, claudeAccount, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+  resolveTier, cleanModel, codexModelHint, codexError, claudeError, parseClaude, codexFailed, parseCodex, buildInvocation, agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, claudeQuota, claudeAccount, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

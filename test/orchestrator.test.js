@@ -3,16 +3,13 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-process.env.PATH = path.join(__dirname, 'bin') + path.delimiter + process.env.PATH;
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-uhome-'));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
+const home = require('./isolate-env').isolateEnv('airoom-uhome-');
 const providers = require('../src/providers');
 const { handleRequest, recommendRoles, parseVerdict } = require('../src/orchestrator');
 
 assert.strictEqual(parseVerdict('좋아요\n판정: 통과'), 'pass');
 assert.strictEqual(parseVerdict('1. 고칠 것\n판정: 수정 필요'), 'fix');
-assert.strictEqual(parseVerdict('판정이 없음'), 'pass');
+assert.strictEqual(parseVerdict('판정이 없음'), 'none'); // 판정 문구가 없으면 통과로 보지 않음
 const r1 = recommendRoles(['claude', 'codex', 'gemini']);
 assert.notStrictEqual(r1.build.provider, r1.review.provider);
 assert.strictEqual(recommendRoles(['claude']).review.provider, 'claude');
@@ -157,7 +154,7 @@ async function runRoom(mode) {
     let r = await run('');
     assert.ok(!r.error, r.error);
     let calls = fs.readFileSync(path.join(d, 'calls.log'), 'utf8').trim().split('\n');
-    assert.ok(/--settings \S+ --print-timeout 120s/.test(calls[0]), calls[0]);
+    assert.match(calls[0], /--settings .+\.agy-settings\.json --print-timeout 120s(?: |$)/);
     const sf = path.join(os.tmpdir(), 'airoom-check-settings.json');
     providers.writeAgySessionSettings('read', sf);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(sf, 'utf8')).permissions.deny, ['command(*)', 'write_file(*)']);

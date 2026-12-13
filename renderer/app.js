@@ -22,8 +22,11 @@ function modelSelect(provider, value, attrs) {
   }
   const hint = (t) => (info.tiers[t] && info.tiers[t].model ? info.tiers[t].model : info.tiers[t] && info.tiers[t].effort ? '추론 ' + (EFFORTS.find((e) => e[0] === info.tiers[t].effort) || [, ''])[1] : '');
   const opts = [['', '기본 모델']].concat(TIERS.map(([t, l]) => [`tier:${t}`, `${l} (${hint(t)})`]));
-  if (v && !opts.some((o) => o[0] === v)) opts.push([v, v]);
-  return `<select class="select" ${attrs}>${opts.map(([k, l]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const named = (info.models || []).map((x) => [x.id, x.label]);
+  if (v && !opts.some((o) => o[0] === v) && !named.some((o) => o[0] === v)) opts.push([v, v]);
+  const o = ([k, l]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(l)}</option>`;
+  const group = named.length ? `<optgroup label="모델 직접 고르기 (추론 수준 함께 적용)">${named.map(o).join('')}</optgroup>` : '';
+  return `<select class="select" ${attrs}>${opts.map(o).join('')}${group}</select>`;
 }
 function modelLabel(provider, value) {
   const v = value || '';
@@ -35,7 +38,17 @@ function modelLabel(provider, value) {
     const e = ti && ti.effort ? ` (추론 ${(EFFORTS.find((x) => x[0] === ti.effort) || [, ''])[1]})` : '';
     return t ? t[1] + e : '기본 모델';
   }
-  return v;
+  const named = ((S.info[provider] || {}).models || []).find((x) => x.id === v);
+  return named ? named.label : v;
+}
+// AI를 바꿀 때: 다른 AI 전용 모델(예: 코덱스의 gpt-6.3-astra)이 남아 있으면 기본 모델로 돌립니다.
+function modelForProvider(provider, value) {
+  const v = value || '';
+  if (!v || v.startsWith('tier:')) return v;
+  if (((S.info[provider] || {}).models || []).some((x) => x.id === v)) return v;
+  if (provider === 'codex') return ''; // 코덱스는 목록에 있는 지정 모델만
+  const foreign = Object.keys(S.info).some((id) => id !== provider && (S.info[id].models || []).some((x) => x.id === v));
+  return foreign || (provider !== 'codex' && /^gpt-/i.test(v)) ? '' : v;
 }
 
 const S = {
@@ -410,7 +423,10 @@ function renderPanel() {
   const act = S.activity[room.id] || {};
   const running = S.running.has(room.id);
   const stateOf = (k) => (k === 'design' && !room.roles.design.enabled ? 'off' : act[k] || (running ? 'waiting' : 'idle'));
-  const roleRows = room.mode === 'solo'
+  const solo = room.mode === 'solo';
+  const readOnly = solo && room.permission === 'read';
+  const canEdit = !readOnly && room.permission !== 'full';
+  const roleRows = solo
     ? `<div class="role-row"><div class="rt">${icon('chat', 20)} 1:1<span class="spacer"></span><span class="state ${running ? 'working' : ''}"></span></div>
         <div class="rs"><span class="dot ${room.soloProvider}"></span><b>${pName(room.soloProvider)}</b> ${esc(modelLabel(room.soloProvider, room.soloModel))}</div></div>`
     : ROLES.map((r) => {
@@ -440,8 +456,9 @@ function renderPanel() {
     ${room.sample ? '' : `<div class="panel-sep"></div>
     <div class="sec-head" style="font-size:16px">${icon('shield', 18)} 권한</div>
     <div class="perm">
-      <label class="${room.permission !== 'full' ? 'on' : ''}" data-act="perm-edit"><input type="radio" ${room.permission !== 'full' ? 'checked' : ''}><div>폴더 안 파일만 수정<small>설계·검토·팀장은 읽기만 합니다. 명령 실행은 막힙니다.</small></div></label>
-      <label class="${room.permission === 'full' ? 'on' : ''}" data-act="perm-full"><input type="radio" ${room.permission === 'full' ? 'checked' : ''}><div>명령 실행까지 허용<small>설치·실행이 필요한 일. 승인 카드를 거칩니다.</small></div></label>
+      ${solo ? `<label class="${readOnly ? 'on' : ''}" data-act="perm-read"><input name="permission" type="radio" ${readOnly ? 'checked' : ''}><div>읽기 전용<small>파일을 수정하지 않고 답합니다.</small></div></label>` : ''}
+      <label class="${canEdit ? 'on' : ''}" data-act="perm-edit"><input name="permission" type="radio" ${canEdit ? 'checked' : ''}><div>폴더 안 파일만 수정<small>${solo ? '이 방의 작업 폴더에서 파일을 수정합니다.' : '설계·검토·팀장은 읽기만 합니다. 명령 실행은 막힙니다.'}</small></div></label>
+      <label class="${room.permission === 'full' ? 'on' : ''}" data-act="perm-full"><input name="permission" type="radio" ${room.permission === 'full' ? 'checked' : ''}><div>명령 실행까지 허용<small>설치·실행이 필요한 일. 승인 카드를 거칩니다.</small></div></label>
     </div>
     <div class="panel-sep"></div>
     <div class="info-line">${icon('folder', 14)} ${esc(room.folder)}</div>`}
@@ -597,7 +614,7 @@ function rolesModal() {
       <div class="usec" style="margin-top:18px">역할별 지시 <span class="muted" style="font-weight:400">AI에게 매번 덧붙여 보내는 문장입니다. 비워 둬도 됩니다.</span></div>
       <div class="ins-grid">${ROLES.map((r) => `<label>${icon(r.icon, 16)} ${r.label}</label><textarea class="input ins" data-role="${r.key}" data-field="instruction" rows="2" placeholder="예: 휴대폰 화면도 꼭 확인하세요">${esc(st[r.key].instruction || '')}</textarea>`).join('')}</div>
       ${sameWarn}
-      <div class="info-line" style="margin-top:8px">짧은 일은 가벼운 모델, 어려운 일은 좋은 모델로 두면 사용량을 아낄 수 있습니다. 클로드는 하이쿠·소넷·오퍼스로, 코덱스는 추론 수준(낮음·중간·높음)으로 바뀝니다. 제미나이는 기본 모델만 씁니다. 기본 모델은 각 AI가 정한 모델입니다.</div>
+      <div class="info-line" style="margin-top:8px">짧은 일은 가벼운 모델, 어려운 일은 좋은 모델로 두면 사용량을 아낄 수 있습니다. 클로드는 하이쿠·소넷·오퍼스로, 코덱스는 추론 수준(낮음·중간·높음)으로 바뀝니다. 코덱스는 GPT-6.3 아스트라 같은 모델을 직접 고를 수도 있습니다(Codex CLI 0.177.1 이상·지원 플랜 필요). 제미나이는 기본 모델만 씁니다. 기본 모델은 각 AI가 정한 모델입니다.</div>
       <div class="modal-foot"><button class="btn" data-act="rm-reco">추천으로</button>
         <div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="rm-save">저장</button></div></div>
     </div>`;
@@ -625,6 +642,7 @@ function rolesModal() {
       if (a === 'rm-pick' && !t.classList.contains('disabled')) {
         collect(overlay);
         st[t.dataset.role].provider = t.dataset.v;
+        st[t.dataset.role].model = modelForProvider(t.dataset.v, st[t.dataset.role].model);
         draw(overlay);
       }
       if (a === 'rm-design') { collect(overlay); st.design.enabled = t.checked; draw(overlay); }
@@ -661,7 +679,7 @@ function soloModal() {
       if (!t) return;
       const a = t.dataset.act;
       const grab = () => { st.model = $('#so-model').disabled && !(S.info[st.p] || {}).tiers ? st.model : $('#so-model').value.trim(); if ($('#so-effort')) st.effort = $('#so-effort').value; };
-      if (a === 'so-p') { grab(); st.p = t.dataset.v; draw(overlay); }
+      if (a === 'so-p') { grab(); st.p = t.dataset.v; st.model = modelForProvider(st.p, st.model); draw(overlay); }
       if (a === 'so-save') { grab(); await api.updateRoom(room.id, { soloProvider: st.p, soloModel: st.model, soloEffort: st.effort }); closeModal(); }
       if (a === 'so-team') { await api.updateRoom(room.id, { mode: 'team' }); closeModal(); toast('팀 방이 되었습니다. 역할을 확인하세요.'); }
     });
@@ -893,6 +911,7 @@ function settingsModal() {
         <input class="input" data-prov="${id}" data-f="command" placeholder="${S.info[id].defaultCmd}" value="${esc(s.providers[id]?.command || '')}" style="margin-bottom:6px">
         <input class="input" data-prov="${id}" data-f="extraArgs" placeholder="추가 인자 (선택)" value="${esc(s.providers[id]?.extraArgs || '')}"></div>`).join('')}
       <small style="color:var(--sub)">프로그램 이름이 바뀌었거나 다른 곳에 설치했을 때만 바꾸세요.</small>
+      <small style="color:var(--sub)">코덱스 모델은 각 방의 역할 → 바꾸기에서 고르세요. 공통 추가 인자에 넣은 모델 지정은 적용되지 않습니다.</small>
     </details>
     <div class="field" style="margin-top:18px"><label>개인정보</label><small>대화 기록과 설정은 이 컴퓨터에만 저장됩니다. 말을 보내면 입력한 글과 방 폴더에서 AI가 읽은 내용이 직접 연결한 AI 서비스(Anthropic, OpenAI, Google)로 전송되며, 각 서비스의 약관이 적용됩니다.</small></div>
     <div class="modal-foot"><div class="right"><button class="btn" data-act="close">취소</button><button class="btn dark" data-act="st-save">저장</button></div></div></div>`,
@@ -1008,7 +1027,16 @@ document.addEventListener('click', async (e) => {
     case 'send': sendMessage(); break;
     case 'stop': api.stop(room.id); toast('멈추는 중…'); break;
     case 'edit-roles': rolesModal(); break;
-    case 'perm-edit': if (room.permission === 'full') await api.updateRoom(room.id, { permission: 'edit' }); S.confirm = null; renderPanel(); renderStatus(); break;
+    case 'perm-read':
+    case 'perm-edit': {
+      e.preventDefault();
+      const permission = a === 'perm-read' ? 'read' : 'edit';
+      if (room.permission !== permission) await api.updateRoom(room.id, { permission });
+      S.confirm = null;
+      renderPanel();
+      renderStatus();
+      break;
+    }
     case 'perm-full': if (room.permission !== 'full') { S.confirm = { roomId: room.id, kind: 'full' }; renderPanel(); renderStatus(); } break;
     case 'confirm-full': await api.updateRoom(S.confirm.roomId, { permission: 'full' }); S.confirm = null; renderPanel(); renderStatus(); toast('이 방에서 명령 실행을 허용했습니다.'); break;
     case 'confirm-cancel': S.confirm = null; renderPanel(); renderStatus(); break;

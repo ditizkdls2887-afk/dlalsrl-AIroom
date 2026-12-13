@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/usage.test.js && node test/orchestrator.test.js && node test/auth.test.js",
+    "test": "node --test test/usage.test.js test/models.test.js && node test/orchestrator.test.js && node test/auth.test.js",
     "dist:win": "electron-builder --win nsis --publish never"
   },
   "build": {

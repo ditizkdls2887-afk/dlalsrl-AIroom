@@ -439,6 +439,10 @@ function registerIpc() {
     if (!room) return null;
     const allowed = ['name', 'mode', 'soloProvider', 'soloModel', 'soloEffort', 'roles', 'permission', 'folder', 'preset'];
     for (const k of allowed) if (k in patch) room[k] = patch[k];
+    if (!['edit', 'full'].includes(room.permission) && !(room.mode === 'solo' && room.permission === 'read')) room.permission = 'edit';
+    // 모델 값 정리: 잘못된 값·다른 AI 전용 모델(예: 클로드에 남은 gpt-6.3-astra)은 기본 모델로
+    if ('soloModel' in patch || 'soloProvider' in patch) room.soloModel = providers.cleanModel(room.soloProvider, room.soloModel);
+    if (patch.roles && room.roles) for (const r of Object.values(room.roles)) if (r && typeof r === 'object') r.model = providers.cleanModel(r.provider, r.model);
     if (patch.folder) fs.mkdirSync(patch.folder, { recursive: true });
     room.updatedAt = Date.now();
     pushRoom(room);

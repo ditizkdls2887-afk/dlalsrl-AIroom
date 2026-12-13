@@ -142,14 +142,12 @@ ${request}`,
 };
 
 function parseVerdict(text) {
-  const lines = (text || '').trim().split(/\r?\n/).reverse();
-  for (const l of lines) {
-    if (/판정\s*[:：]/.test(l) || /verdict/i.test(l)) {
-      if (/통과|pass/i.test(l) && !/수정|fail/i.test(l)) return 'pass';
-      if (/수정|fail|fix/i.test(l)) return 'fix';
-    }
-  }
-  return 'pass'; // 판정을 못 찾으면 끝없이 돌지 않도록 통과로 봅니다.
+  const last = String(text || '').trim().split(/\r?\n/).at(-1).trim();
+  const match = /^(?:판정|verdict)\s*[:：]\s*(.+)$/i.exec(last);
+  if (!match) return 'none';
+  if (/^(?:통과|pass)$/i.test(match[1])) return 'pass';
+  if (/^(?:수정(?:\s*필요)?|fail|fix)$/i.test(match[1])) return 'fix';
+  return 'none'; // 판정 문구가 없으면 통과로 보지 않습니다(수정 단계로 넘기고, 최대 횟수에서 멈춤).
 }
 
 /**
@@ -158,7 +156,11 @@ function parseVerdict(text) {
  */
 async function handleRequest(ctx, request) {
   const { room, settings } = ctx;
-  const access = (role) => (role === 'build' || role === 'solo') && room.permission === 'full' ? 'full' : ROLE_INFO[role].access;
+  const access = (role) => {
+    if (role === 'solo' && room.permission === 'read') return 'read';
+    if ((role === 'build' || role === 'solo') && room.permission === 'full') return 'full';
+    return ROLE_INFO[role].access;
+  };
 
   const call = async (roleKey, cfg, basePrompt) => {
     // 이 방에서 역할에 따로 준 지시(작업 종류 추천 문장 등)를 덧붙입니다.
@@ -176,9 +178,12 @@ async function handleRequest(ctx, request) {
     });
     ctx.setActivity(role, 'idle');
     if (res.usage && ctx.recordUsage) ctx.recordUsage({ role, provider: cfg.provider, usage: res.usage, msgId });
-    if (res.error && !res.text) {
-      ctx.update(msgId, { pending: false, error: true, text: res.error });
-      return { ...res, msgId, failed: true };
+    // 오류가 있으면 앞서 나온 진행 글이 있어도 실패로 확정합니다(실패한 검토가 '통과'로 넘어가지 않게).
+    // 빈 답도 실패로 막습니다(빈 검토가 parseVerdict('') === 'pass' 로 통과 처리되지 않게).
+    const errText = res.error || (!String(res.text || '').trim() ? `${pLabel(cfg.provider)}가 빈 답을 냈습니다.` : '');
+    if (errText) {
+      ctx.update(msgId, { pending: false, error: true, text: errText });
+      return { ...res, error: errText, msgId, failed: true };
     }
     ctx.update(msgId, { pending: false, text: res.text || '(빈 답)' });
     return { ...res, msgId };

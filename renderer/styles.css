@@ -312,3 +312,10 @@ table.roles td.rname span { display: inline-flex; align-items: center; gap: 8px;
 .ins-grid { display: grid; grid-template-columns: 90px 1fr; gap: 8px 12px; align-items: start; margin-top: 8px; }
 .ins-grid label { padding-top: 10px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 textarea.input.ins { height: auto; min-height: 48px; padding: 8px 10px; resize: vertical; line-height: 1.5; font-size: 14px; }
+
+/* 모델 이름이 길어도(예: GPT-6.3 아스트라 (높음)) 넘치지 않게 */
+.role-row .rs { flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+table.roles select.select { max-width: 100%; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  table.roles { display: block; overflow-x: auto; }
+}
