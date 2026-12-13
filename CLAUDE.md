@@ -16,6 +16,8 @@ AIroom은 윈도우용 Electron 앱입니다. 사용자가 방에 할 일을 적
 | `src/orchestrator.js` | 팀 흐름(설계 → 만들기 → 검토 → 고치기/재검토 → 팀장)과 역할별 지시문, 역할 추천 |
 | `src/presets.js` | 작업 종류(사이트 만들기, 블로그 자동발행, 최저가 찾기 등)별 추천 AI 순서, 역할별 지시 문장, 역할별 추천 모델(가벼운·보통·좋은) |
 | `src/usage.js` | CLI 출력에서 토큰·비용·한도(5시간/주간) 읽기 |
+| `src/quota-refresh.js` | 회사별 한도 조회 주기, 중복 요청과 재시도 관리 |
+| `src/claude-limits.js` | Claude Code 로그인 확인과 계정별 구독 한도 저장, 이전 작업 결과 차단 |
 | `src/auth.js` | 창 없이 설치·로그인 진행 (Antigravity 로그인만 자체 창) |
 | `src/updater.js` | 자동 업데이트 (공개 저장소 릴리스 확인) |
 | `src/store.js` | 대화·설정 저장 (`%APPDATA%\AIroom\airoom-data.json`) |
@@ -29,7 +31,7 @@ AI별 실행 방식 (바꿀 때는 `src/providers.js`의 `buildInvocation`):
 
 - 클로드: `claude -p --output-format stream-json --verbose`, 지시는 stdin. 권한: 읽기 `--permission-mode default`(+편집 도구 막기), 수정 `acceptEdits`, 전체 `--dangerously-skip-permissions`.
 - 코덱스: `codex exec --json --sandbox read-only|workspace-write ... -`, 지시는 stdin, 마지막 답은 `--output-last-message` 파일.
-- 제미나이: Antigravity CLI `agy -p "<지시>" --output-format stream-json --add-dir <방 폴더> --mode plan|accept-edits`. 실행 파일은 `%LOCALAPPDATA%\agy\bin\agy.exe`를 먼저 찾고 cmd.exe 없이 바로 실행합니다. 지시가 2만 자를 넘거나 cmd.exe를 거쳐야 하면 `-p` 없이 stdin으로 넘깁니다. 내부 id는 설정 호환을 위해 `gemini` 그대로입니다. 남은 한도는 `agy -p /usage --output-format json`(토큰을 쓰지 않음)으로 읽습니다. 창 없이 돌면 agy는 허락이 필요한 도구에서 답 없이 끝나므로(결과의 `denied_actions`), 읽기·수정 권한일 때 이번 실행용 `--settings` 파일로 명령 실행(읽기는 파일 쓰기도)을 거절로 정하고 `--print-timeout`을 앱 시간 제한에 맞춥니다. 그래도 거절로 끊기면 `--conversation <id>`로 한 번 이어서 답하게 합니다. 예전 agy가 이 옵션을 모르면 옵션 없이 다시 실행합니다. 원본 출력은 `%APPDATA%\AIroom\logs\gemini-last.txt`.
+- 제미나이: Antigravity CLI `agy -p "<지시>" --output-format stream-json --add-dir <방 폴더> --mode plan|accept-edits`. 실행 파일은 `%LOCALAPPDATA%\agy\bin\agy.exe`를 먼저 찾고 cmd.exe 없이 바로 실행합니다. 지시가 2만 자를 넘거나 cmd.exe를 거쳐야 하면 `-p` 없이 stdin으로 넘깁니다. 내부 id는 설정 호환을 위해 `gemini` 그대로입니다. 남은 한도는 사용량 새로고침을 누를 때만 `agy -p /usage --output-format json`으로 읽습니다. 로그인 창은 사용자가 닫습니다. 창 없이 돌면 agy는 허락이 필요한 도구에서 답 없이 끝나므로(결과의 `denied_actions`), 읽기·수정 권한일 때 이번 실행용 `--settings` 파일로 명령 실행(읽기는 파일 쓰기도)을 거절로 정하고 `--print-timeout`을 앱 시간 제한에 맞춥니다. 그래도 거절로 끊기면 `--conversation <id>`로 한 번 이어서 답하게 합니다. 예전 agy가 이 옵션을 모르면 옵션 없이 다시 실행합니다. 원본 출력은 `%APPDATA%\AIroom\logs\gemini-last.txt`.
 
 ## 규칙
 
@@ -69,3 +71,7 @@ npm test       # 가짜 CLI로 팀 흐름·로그인·사용량·작업 종류 �
 - 2026-12-12 · 제미나이 · 오피스 화면을 싸이월드 미니룸 스타일(풀블리드 2×2 탑다운 라이트·다크 배경, AI별 미니미 3종, 말풍선·이름표·작업 애니메이션)로 변경
 - 2026-12-12 · 제미나이 · 오피스 미니미 작업 중 상태 말풍선 문구 추가(설계중… · 작업중… · 검토중… · 정리중…)
 - 2026-12-13 · 클로드 · 모델 고르기: 역할·1:1 창 모델 칸을 기본/가벼운/보통/좋은 목록으로, 작업 종류별 역할 추천 모델, 제미나이는 '기본 모델만' 표시
+- 2026-12-13 · 코덱스 · 개발용 복사본에서 클로드 주간·모델별 한도 병합, 세 AI 자동·수동 갱신, 코덱스 이전 기록 조회와 사용량 화면 시험 추가
+- 2026-12-13 · 코덱스 · 클로드 한도 도달 경고 우선 표시, 계정별 한도 분리, 공식 CLI auth status와 /usage 보고서로 전환, 계정 전환 회귀 시험 추가
+- 2026-12-13 · 코덱스 · 사용량 자동 갱신은 로컬 기록 전용으로 변경, 로그인 확인용 제미나이 자동 조회 제거, 버튼에서만 /usage 실행, 한도 경고 유지·조회 중 계정 전환·외부 로그인 표시 수정 및 시험
+- 2026-12-13 · 코덱스 · 코덱스 작업 성공 시 로그인 표시 갱신, 제미나이 로그인 전환 시 이전 한도 제거 및 마지막 수동 조회 결과만 표시, 모의 화면 회귀 시험 추가

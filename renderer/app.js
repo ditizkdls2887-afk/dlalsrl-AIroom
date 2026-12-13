@@ -78,6 +78,7 @@ function applyTheme() {
 /* ---------------- sidebar ---------------- */
 function renderSidebar() {
   const el = $('#sidebar');
+  const scroll = $('.rooms', el)?.scrollTop || 0;
   el.classList.toggle('collapsed', S.sideCollapsed);
   const rooms = S.rooms
     .map((r) => {
@@ -98,7 +99,7 @@ function renderSidebar() {
       const u = S.usage && S.usage.byProvider[id];
       const rows = limitRows(id);
       const known = rows.filter((r) => r.item && typeof r.item.usedPercent === 'number');
-      const top = known.length ? Math.max(...known.map((r) => r.item.usedPercent)) : null;
+      const top = ready && known.length ? Math.max(...known.map((r) => r.item.usedPercent)) : null;
       let sub = st;
       if (ready) {
         const lines = rows.map((r) => `${r.label} ${r.item ? (typeof r.item.usedPercent === 'number' ? fmtPct(r.item.usedPercent) : esc(limitStatus(r.item.status))) + (r.item.resetsAt ? ` · ${fmtReset(r.item.resetsAt)}` : '') : '<span class="muted">못 읽음</span>'}`);
@@ -120,8 +121,9 @@ function renderSidebar() {
     <div class="side-new hide-collapsed"><button class="btn block" data-act="new-room">${icon('plus', 16)} 새 방</button></div>
     <div class="rooms hide-collapsed">${rooms}</div>
     <div class="side-divider hide-collapsed"><button data-act="toggle-ai">${icon(S.aiOpen ? 'chevDown' : 'chevUp', 16)}</button></div>
-    ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><span style="display:flex;gap:6px"><button class="btn small" data-act="usage">사용량</button><button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></span></div>${ai}</div>` : ''}
+    ${S.aiOpen ? `<div class="myai hide-collapsed"><div class="myai-head"><span>내 AI</span><span style="display:flex;gap:6px"><button class="btn small" data-act="usage">사용량</button>${refreshButton(true)}<button class="btn small" data-act="ai-manage">${icon('plug', 15)} 관리</button></span></div>${ai}</div>` : ''}
   `;
+  if (scroll && $('.rooms', el)) $('.rooms', el).scrollTop = scroll;
 }
 
 function updateText() {
@@ -146,6 +148,7 @@ function fmtUsd(v) {
 function fmtReset(ms) {
   const d = ms - Date.now();
   if (d <= 0) return '초기화됨';
+  if (d < 60000) return '1분 이내 초기화';
   const h = Math.floor(d / 3600000);
   const m = Math.floor((d % 3600000) / 60000);
   if (h >= 24) return `${Math.floor(h / 24)}일 ${h % 24}시간 후 초기화`;
@@ -162,7 +165,14 @@ function fmtAgo(ms) {
 function limitStatus(st) {
   return { allowed: '여유 있음', allowed_warning: '한도 가까움', rejected: '한도 도달' }[st] || st || '';
 }
-// AI별 한도를 "5시간"·"주간" 두 줄로 맞춥니다. 같은 종류가 여럿이면(모델별) 가장 많이 쓴 것을 보여 줍니다.
+function activeLimits(lim) {
+  if (!Array.isArray(lim?.items)) return [];
+  return lim.items.filter(x => typeof x?.label === 'string' && x.label.trim() &&
+    (x.resetsAt == null || (Number.isFinite(x.resetsAt) && x.resetsAt > Date.now())) &&
+    (x.usedPercent == null ? typeof x.status === 'string' && x.status :
+      Number.isFinite(x.usedPercent) && x.usedPercent >= 0 && x.usedPercent <= 100));
+}
+
 function limitBase(x) {
   const l = x.base || x.label || '';
   if (l.startsWith('5시간')) return '5시간';
@@ -171,9 +181,10 @@ function limitBase(x) {
 }
 function limitRows(id) {
   const u = S.usage && S.usage.byProvider[id];
-  const items = (u && u.limits && u.limits.items) || [];
+  const items = activeLimits(u?.limits);
   return ['5시간', '주간'].map((label) => {
-    const same = items.filter((x) => limitBase(x) === label);
+    // 모델별 주간 수치를 전체 주간 수치로 표시하지 않습니다.
+    const same = items.filter(x => limitBase(x) === label && (id !== 'claude' || !x.model));
     const item = same.sort((a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1))[0] || null;
     return { label, item };
   });
@@ -664,6 +675,7 @@ function aiStatusHtml(id) {
   if (!p) return '<span class="status-no">찾는 중…</span>';
   if (!p.installed) return '<span class="status-no">설치 안 됨</span>';
   if (p.loggedIn === false) return '<span class="status-warn">로그인 필요</span>';
+  if (p.loggedIn == null) return '<span class="status-no">로그인 미확인</span>';
   return '<span class="status-ok">연결됨</span>';
 }
 
@@ -699,7 +711,7 @@ function aiModal() {
       <div class="ai-list">${rows}</div>
       <div class="info-line" style="margin-top:14px;line-height:1.7">
         · <b>설치</b>: 공식 프로그램을 뒤에서 설치합니다 (Node.js 필요, 없으면 받는 페이지가 열립니다).<br>
-        · <b>로그인</b>: 브라우저가 열리면 구독 중인 계정으로 로그인하세요. 코덱스는 ChatGPT 계정을 씁니다. 끝나면 여기 상태가 <b>연결됨</b>으로 바뀝니다.</div>
+        · <b>로그인</b>: 브라우저가 열리면 구독 중인 계정으로 로그인하세요. 코덱스는 ChatGPT 계정을 씁니다. 제미나이는 내 AI에서 <b>사용량 새로고침</b>을 누르거나 작업을 마치면 연결을 확인합니다.</div>
       <div class="modal-foot"><div class="right"><button class="btn" data-act="ai-detect">${icon('refresh', 16)} 다시 찾기</button></div></div></div>`;
   };
   openModal('', (overlay) => {
@@ -752,13 +764,62 @@ function aiModal() {
 }
 
 const USAGE_LIMITS_NOTE = {
-  claude: '한도는 클로드가 작업 중 보내 주는 정보로만 읽어서, 앱에서 클로드를 한 번 이상 써야 보이고 그래도 못 읽을 수 있습니다. 비용은 API 요금으로 환산한 참고값이며, 구독에서 따로 청구되지 않습니다.',
+  claude: '작업 중 받은 한도와 현재 계정의 저장값을 표시합니다. 주간 한도가 비어 있으면 새로고침을 누르세요. 토큰은 모든 계정의 합계이며 비용은 API 기준 추정치입니다.',
   codex: '한도 %는 코덱스가 이 컴퓨터에 남긴 실행 기록의 마지막 값입니다(앱 밖에서 쓴 것 포함). 비용 정보는 주지 않습니다.',
-  gemini: '제미나이는 Antigravity CLI 의 /usage 로 남은 한도를 읽습니다(토큰을 쓰지 않음). 비용 정보는 주지 않습니다.',
+  gemini: '마지막 조회에 나온 한도만 표시합니다. 앱 밖에서 계정을 바꿨다면 새로고침을 눌러 주세요.',
 };
+
+function refreshButton(compact = false) {
+  const text = S.usageBusy ? '갱신 중…' : '새로고침';
+  return `<button class="btn small usage-refresh" data-act="usage-refresh" title="사용량 새로고침 · 클로드와 제미나이에 한도 조회" aria-label="사용량 새로고침" aria-busy="${!!S.usageBusy}">${icon('refresh', 15)}${compact ? '' : text}</button>`;
+}
+
+function redrawUsage() {
+  renderSidebar();
+  if (S.redrawUsage && $('#modal-root .ucards')) S.redrawUsage();
+}
+
+let resetTimer;
+function showUsage(u) {
+  S.usage = u;
+  clearTimeout(resetTimer);
+  const now = Date.now();
+  const times = Object.values(u.byProvider).flatMap(p => activeLimits(p.limits).map(x => x.resetsAt));
+  const next = Math.min(...times.filter(t => t > now));
+  if (Number.isFinite(next)) {
+    resetTimer = setTimeout(() => {
+      showUsage(S.usage);
+      if (Date.now() >= next) refreshUsage('reset');
+    }, Math.min(next - now + 25, 2147483647));
+  }
+  redrawUsage();
+}
+
+let usageRequest = 0;
+async function refreshUsage(reason) {
+  // 계정 전환 중에도 다시 누를 수 있습니다. 같은 계정의 중복 요청은 메인에서 합칩니다.
+  const manual = reason === 'manual';
+  const request = manual ? ++usageRequest : null;
+  if (manual) {
+    S.usageBusy = true;
+    redrawUsage();
+  }
+  try {
+    const u = manual ? await api.refreshUsage('manual') : await api.getUsage(reason);
+    showUsage(u);
+  } catch {
+    toast('사용량을 갱신하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  } finally {
+    if (request === usageRequest) {
+      S.usageBusy = false;
+      redrawUsage();
+    }
+  }
+}
 
 function usageModal() {
   const draw = (m) => {
+    const scroll = $('.modal', m)?.scrollTop || 0;
     const U = S.usage || { byProvider: {}, rooms: [], recent: [] };
     const cards = Object.keys(S.info).map((id) => {
       const u = U.byProvider[id] || { today: {}, week: {}, all: {} };
@@ -767,20 +828,22 @@ function usageModal() {
           ? '<div class="bar"></div><b class="muted">못 읽음</b>'
           : typeof x.usedPercent === 'number'
             ? `<div class="bar"><i style="width:${Math.min(100, x.usedPercent)}%"></i></div><b>${fmtPct(x.usedPercent)}</b>`
-            : `<div class="bar"></div><b>${esc(limitStatus(x.status))}</b>`}<small>${x && x.model ? esc(x.model) + ' · ' : ''}${x && x.resetsAt ? fmtReset(x.resetsAt) : x ? '초기화 시간 못 읽음' : ''}</small></div>`;
-      const items = (lim && lim.items) || [];
+            : `<div class="bar"></div><b>${esc(limitStatus(x.status))}</b>`}<small>${x && x.model ? esc(x.model) + ' · ' : ''}${x && x.resetsAt ? fmtReset(x.resetsAt) : x ? '초기화 시간 못 읽음' : ''}${x?.at ? ' · ' + fmtAgo(x.at) + ' 기준' : ''}</small></div>`;
+      const items = activeLimits(lim);
       const fixed = ['5시간', '주간'].map((b) => {
-        const same = items.filter((x) => limitBase(x) === b);
-        return same.length ? same.map((x) => limItem(x.label, x)).join('') : limItem(b, null);
+        const same = items.filter(x => limitBase(x) === b);
+        if (id !== 'claude') return same.length ? same.map(x => limItem(b, x)).join('') : limItem(b, null);
+        return limItem(b, same.find(x => !x.model)) + same.filter(x => x.model).map(x => limItem(b, x)).join('');
       }).join('');
-      const extra = items.filter((x) => !limitBase(x)).map((x) => limItem(x.label, x)).join('');
-      const limHtml = fixed + extra + (lim ? `<small class="muted">${fmtAgo(lim.at)} 기준</small>` : '');
+      const extra = items.filter(x => !limitBase(x)).map(x => limItem(x.label, x)).join('');
+      const limHtml = fixed + extra + (u.unavailable ? '<small class="status-warn">최신 한도를 확인하지 못했습니다. 표시된 값은 해당 계정의 마지막 기록입니다.</small>' : '')
+        + (items.some(x => !x.at) && lim?.at ? `<small class="muted">${fmtAgo(lim.at)} 기준</small>` : '');
       const row = (label, t) => `<tr><td>${label}</td><td>${fmtTok(t.input || 0)}</td><td>${fmtTok(t.output || 0)}</td><td>${fmtTok(t.cached || 0)}</td><td>${t.runs || 0}</td>${id === 'claude' ? `<td>${t.hasCost ? fmtUsd(t.costUsd) : '-'}</td>` : ''}</tr>`;
       return `<div class="ucard"><div class="uhead"><span class="dot ${id}"></span>${pName(id)}</div>
         <div class="usec">구독 한도</div>${limHtml}
         <div class="usec">이 앱에서 쓴 토큰</div>
-        <table class="utab"><tr><th></th><th>입력</th><th>출력</th><th>캐시</th><th>작업</th>${id === 'claude' ? '<th>API 환산</th>' : ''}</tr>
-        ${row('오늘', u.today)}${row('7일', u.week)}${row('전체', u.all)}</table>
+        <div class="usage-table"><table class="utab"><tr><th></th><th>입력</th><th>출력</th><th>캐시</th><th>작업</th>${id === 'claude' ? '<th>API 환산</th>' : ''}</tr>
+        ${row('오늘', u.today)}${row('7일', u.week)}${row('전체', u.all)}</table></div>
         <div class="unote">${USAGE_LIMITS_NOTE[id]}</div></div>`;
     }).join('');
     const rooms = U.rooms.length
@@ -791,26 +854,24 @@ function usageModal() {
       ? `<table class="utab wide"><tr><th>때</th><th>방</th><th>AI</th><th>역할</th><th>입력</th><th>출력</th><th>시간</th></tr>
         ${U.recent.map((r) => `<tr><td>${fmtAgo(r.ts)}</td><td>${esc(r.roomName)}</td><td><span class="dot ${r.provider}"></span> ${pName(r.provider)}</td><td>${ROLE_LABEL[r.role] || r.role}</td><td>${fmtTok(r.input)}</td><td>${fmtTok(r.output)}</td><td>${Math.round((r.durationMs || 0) / 1000)}초</td></tr>`).join('')}</table>`
       : '<div class="muted">아직 기록이 없습니다.</div>';
-    m.innerHTML = `<div class="modal wide" data-stop>
-      <div class="modal-head"><h2>사용량</h2><button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
+    m.innerHTML = `<div class="modal wide usage-modal" data-stop>
+      <div class="modal-head"><h2>사용량</h2>${refreshButton()}<button class="iconbtn boxed" data-act="close">${icon('x', 18)}</button></div>
       <div class="ucards">${cards}</div>
-      <h3 class="uh3">방별</h3>${rooms}
-      <h3 class="uh3">최근 작업</h3>${recent}
-      <div class="unote" style="margin-top:16px"><b>보여줄 수 없는 것</b> · "못 읽음"은 그 AI 프로그램이 해당 한도를 알려 주지 않은 것입니다. · 웹·앱이나 터미널에서 직접 쓴 사용량은 토큰 기록에 들어가지 않습니다(코덱스·제미나이 한도 %에는 반영됨). · 한도 %는 공식 사이트의 숫자와 조금 다를 수 있습니다.</div>
+      <h3 class="uh3">방별</h3><div class="usage-table">${rooms}</div>
+      <h3 class="uh3">최근 작업</h3><div class="usage-table">${recent}</div>
+      <div class="unote" style="margin-top:16px">90초마다 이 컴퓨터의 기록만 읽습니다. 새로고침을 누를 때만 클로드와 제미나이에 한도를 조회합니다. ‘못 읽음’은 유효한 기록이 없다는 뜻입니다. 토큰은 이 앱에서 실행한 작업만 집계합니다.</div>
       <div class="modal-foot"><button class="btn" data-act="usage-reset">토큰 기록 지우기</button><div class="right"><button class="btn dark" data-act="close">닫기</button></div></div></div>`;
+    $('.modal', m).scrollTop = scroll;
   };
-  openModal('', async (overlay) => {
+  openModal('', (overlay) => {
     draw(overlay);
     S.redrawUsage = () => draw(overlay);
-    S.usage = await api.getUsage();
-    draw(overlay);
+    refreshUsage('open');
     overlay.addEventListener('click', async (e) => {
       const t = e.target.closest('[data-act="usage-reset"]');
       if (!t) return;
       if (!window.confirm('이 앱의 토큰 기록을 지울까요? 한도 정보는 남습니다.')) return;
-      S.usage = await api.resetUsage();
-      draw(overlay);
-      renderSidebar();
+      showUsage(await api.resetUsage());
     });
   });
 }
@@ -927,6 +988,7 @@ document.addEventListener('click', async (e) => {
     case 'help': helpModal(false); break;
     case 'ai-manage': aiModal(); break;
     case 'usage': usageModal(); break;
+    case 'usage-refresh': refreshUsage('manual'); break;
     case 'check-update':
       if (S.update && S.update.status === 'dev') { toast('개발 모드에서는 업데이트를 확인하지 않습니다.'); break; }
       S.update = await api.checkUpdate();
@@ -983,7 +1045,7 @@ api.onAuth((st) => {
   const prev = S.auth[st.id];
   if (st.status === 'cancelled') delete S.auth[st.id];
   else S.auth[st.id] = st;
-  if (st.status === 'success') {
+  if (st.status === 'success' || st.status === 'closed') {
     delete S.auth[st.id];
     toast(`${pName(st.id)}: ${st.message || '끝났습니다.'}`);
   }
@@ -991,11 +1053,7 @@ api.onAuth((st) => {
   renderSidebar();
   if (S.redrawAi && $('#modal-root .ai-list')) S.redrawAi();
 });
-api.onUsage((u) => {
-  S.usage = u;
-  renderSidebar();
-  if (S.redrawUsage && $('#modal-root .ucards')) S.redrawUsage();
-});
+api.onUsage(showUsage);
 api.onLog((roomId, entry) => appendLog(roomId, entry));
 api.onProviders((p) => {
   S.providers = p;
@@ -1024,12 +1082,14 @@ api.onActivity((roomId, a) => {
   S.activity = st.activity;
   S.version = st.version;
   S.update = st.update;
-  S.usage = st.usage;
+  S.auth = {};
   S.presets = st.presets;
   S.drafts = {};
   S.auth = await api.authStates();
   S.codeDraft = {};
   S.currentId = S.rooms[0] && S.rooms[0].id;
+  showUsage(S.usage || st.usage);
+  setInterval(redrawUsage, 60000);
   applyTheme();
   renderAll();
   if (st.loadProblem) {

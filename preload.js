@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
   openUrl: invoke('openUrl'),
   onAuth: on('auth'),
   getUsage: invoke('usage:get'),
+  refreshUsage: invoke('usage:refresh'),
   resetUsage: invoke('usage:reset'),
   onUsage: on('usage'),
   saveSettings: invoke('settings:save'),

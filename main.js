@@ -4,16 +4,22 @@ const fs = require('fs');
 const { Store } = require('./src/store');
 const providers = require('./src/providers');
 const auth = require('./src/auth');
-const { readCodexRolloutLimits } = require('./src/usage');
+const { readCodexRolloutLimits, mergeLimits } = require('./src/usage');
+const { createQuotaRefresh } = require('./src/quota-refresh');
+const { createClaudeLimits } = require('./src/claude-limits');
 const { handleRequest, recommendRoles } = require('./src/orchestrator');
 const { PRESETS } = require('./src/presets');
 const { setupUpdater, checkForUpdates, installUpdate, updateState } = require('./src/updater');
 
 let win;
 let store;
+let quotas;
+let claudeLimits;
+let geminiSession = 0;
 const jobs = new Map(); // roomId -> AbortController
 const activity = new Map(); // roomId -> { role: state }
 let providerStatus = {};
+const loginState = new Map();
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -119,8 +125,10 @@ function recordUsage(room, { role, provider, usage, msgId }) {
   };
   d.usage.push(rec);
   if (d.usage.length > 5000) d.usage.splice(0, d.usage.length - 5000);
-  if (usage.limits && usage.limits.length) d.limits[provider] = { items: usage.limits, at: Date.now(), source: 'run' };
-  if (provider === 'gemini') refreshAgyQuota();
+  // 클로드는 작업 이벤트에서, 제미나이는 수동 조회 한 번의 결과에서만 한도를 받습니다.
+  if (provider === 'codex' && !usage.streamedLimits && usage.limits?.length) {
+    d.limits[provider] = mergeLimits(d.limits[provider], usage.limits, usage.limitsAt);
+  }
   const msg = room.messages.find((m) => m.id === msgId);
   if (msg) msg.usage = { input: rec.input, output: rec.output, cached: rec.cached, costUsd: rec.costUsd };
   store.save();
@@ -151,7 +159,8 @@ function usageSummary() {
       today: sumRecs(recs.filter((r) => r.ts >= startOfDay.getTime())),
       week: sumRecs(recs.filter((r) => r.ts >= weekAgo)),
       all: sumRecs(recs),
-      limits: d.limits[id] || null,
+      limits: id === 'claude' ? claudeLimits.limits : d.limits[id] || null,
+      unavailable: id === 'claude' && claudeLimits.unavailable,
     };
   }
   const rooms = {};
@@ -166,38 +175,119 @@ function usageSummary() {
   return { byProvider, rooms: Object.values(rooms), recent: d.usage.slice(-40).reverse(), since: d.usage.length ? d.usage[0].ts : null };
 }
 
-// 앱 밖에서 쓴 코덱스 한도 %도 코덱스 실행 기록에서 읽어 둡니다.
-function refreshCodexLimits() {
-  try {
-    const r = readCodexRolloutLimits(0);
-    const d = usageData();
-    if (r && (!d.limits.codex || r.at > d.limits.codex.at)) {
-      d.limits.codex = { items: r.limits, at: r.at, source: 'rollout' };
+function syncLogin(id, loggedIn) {
+  loginState.set(id, { loggedIn });
+  const p = providerStatus[id];
+  if (!p || (p.loggedIn === loggedIn && (loggedIn !== true || p.installed))) return;
+  if (loggedIn === true) p.installed = true;
+  p.loggedIn = loggedIn;
+  send('providers', providerStatus);
+}
+
+function replaceGeminiLimits(next) {
+  const { limits } = usageData();
+  if (next) limits.gemini = next;
+  else if (limits.gemini) delete limits.gemini;
+  else return;
+  store.save();
+  send('usage', usageSummary());
+}
+
+function resetGeminiAccount() {
+  geminiSession++;
+  quotas.invalidate('gemini');
+  replaceGeminiLimits(null);
+  syncLogin('gemini', null);
+}
+
+function publishQuota(id, result, startedAt) {
+  const d = usageData();
+  if (id === 'claude') {
+    claudeLimits.publish(result, startedAt);
+    return;
+  }
+  if (id === 'profile') return;
+  if (id === 'gemini') {
+    // agy 응답에는 확인된 계정 키가 없어, 외부에서 전환한 경우에도 이전 항목을 섞지 않습니다.
+    replaceGeminiLimits(result?.ok ? mergeLimits(null, result.limits, result.at ?? startedAt, 'quota') : null);
+    if (result?.ok) syncLogin(id, true);
+    else if (/log[ _-]?in|sign[ _-]?in|unauthenticated|auth(?:entication)?[ _-](required|failed)|credential|로그인/i.test(result?.error || '')) {
+      syncLogin(id, false);
+    }
+    return;
+  }
+  if (id === 'codex' && result?.at > (d.limits.codex?.at || 0) && result.limits?.length) {
+    const next = mergeLimits(d.limits[id], result.limits, result.at, 'rollout');
+    if (next && next !== d.limits[id]) {
+      d.limits[id] = next;
       store.save();
     }
-  } catch { /* 없음 */ }
-}
-
-function storeAgyQuota(q) {
-  if (!q || !q.ok) return false;
-  usageData().limits.gemini = { items: q.limits, at: q.at || Date.now(), source: 'quota' };
-  store.save();
-  return true;
-}
-
-async function refreshAgyQuota() {
-  try {
-    if (storeAgyQuota(await providers.agyQuota(store.data.settings))) send('usage', usageSummary());
-  } catch { /* 못 읽음 */ }
-}
-
-async function refreshProviders() {
-  refreshCodexLimits();
-  const results = await Promise.all(providers.PROVIDER_IDS.map((id) => providers.detect(id, store.data.settings)));
-  providerStatus = Object.fromEntries(results.map((r) => [r.id, r]));
-  storeAgyQuota(providers.getLastAgyQuota());
-  send('providers', providerStatus);
+  }
   send('usage', usageSummary());
+}
+
+function startQuotaRefresh() {
+  // 옛 버전에서 여러 조회를 합쳐 저장했다면 마지막 조회의 항목만 남깁니다.
+  const saved = usageData().limits.gemini;
+  if (Array.isArray(saved?.items) && saved.items.some(item => item?.at !== saved.at)) {
+    const latest = saved.items.filter(item => item && item.at === saved.at);
+    if (latest.length) saved.items = latest;
+    else delete usageData().limits.gemini;
+    store.save();
+  }
+  claudeLimits = createClaudeLimits(usageData(),
+    () => auth.states().claude?.kind === 'login' ? null : providers.claudeAccount(store.data.settings),
+    () => providers.claudeQuota(store.data.settings),
+    save => {
+      if (save) store.save();
+      send('usage', usageSummary());
+    }, (loggedIn, switched) => {
+      if (switched) quotas.invalidate('claude');
+      syncLogin('claude', loggedIn);
+    }, providers.claudeProfile);
+  quotas = createQuotaRefresh({
+    profile: claudeLimits.checkLocal,
+    codex: () => readCodexRolloutLimits(usageData().limits.codex?.at || 0),
+  }, publishQuota, {
+    claude: () => claudeLimits.read(claudeLimits.scope),
+    gemini: () => providers.agyQuota(store.data.settings),
+  });
+}
+
+function resetClaudeAccount() {
+  claudeLimits.invalidate();
+}
+
+async function refreshUsage(reason) {
+  if (reason === 'manual') {
+    // 중복 검사 전에 계정을 확인해야 이전 계정의 진행 중인 요청이 새 계정을 막지 않습니다.
+    await Promise.all([
+      quotas.one('codex', 'manual'),
+      auth.states().gemini?.kind !== 'login' && quotas.one('gemini', 'manual'),
+      claudeLimits.check(true).then(scope => scope && quotas.one('claude', 'manual')),
+    ]);
+  } else {
+    await quotas.refresh(reason);
+  }
+  return usageSummary();
+}
+
+async function refreshProviders(reason = 'detect') {
+  quotas.refresh(reason);
+  const codexBefore = loginState.get('codex');
+  const results = await Promise.all(providers.PROVIDER_IDS.map(id =>
+    providers.detect(id, store.data.settings, async () => {
+      await claudeLimits.check();
+      return claudeLimits.loggedIn;
+    })));
+  for (const p of results) {
+    const state = loginState.get(p.id);
+    // 코덱스는 다시 찾기에서 실제 로그인 상태를 확인합니다. 감지 도중 끝난 작업만 우선합니다.
+    if (p.id === 'codex' && state === codexBefore) continue;
+    if (p.installed && state) p.loggedIn = state.loggedIn;
+  }
+  providerStatus = Object.fromEntries(results.map((r) => [r.id, r]));
+  send('providers', providerStatus);
   return providerStatus;
 }
 
@@ -245,11 +335,31 @@ async function runRoom(roomId, text) {
       send('activity', roomId, a);
     },
     recordUsage: (info) => recordUsage(room, info),
-    run: (role, provider, opts) =>
-      providers.runAgent(provider, opts, store.data.settings, {
-        signal: ctrl.signal,
-        onLine: (l) => appendLog(room, `[${providers.PROVIDERS[provider]?.label || provider}·${role}] ${l}`),
-      }),
+    run: async (role, provider, opts) => {
+      try {
+        const session = provider === 'gemini' && auth.states().gemini?.kind !== 'login' ? geminiSession : null;
+        const scope = provider === 'claude' ? await claudeLimits.check() : null;
+        const result = await providers.runAgent(provider, opts, store.data.settings, {
+          signal: ctrl.signal,
+          onLimits: limits => {
+            if (provider === 'claude') return claudeLimits.update(scope, limits);
+            if (provider !== 'codex') return;
+            const d = usageData();
+            d.limits[provider] = mergeLimits(d.limits[provider], limits);
+            store.save();
+            send('usage', usageSummary());
+          },
+          onLine: (l) => appendLog(room, `[${providers.PROVIDERS[provider]?.label || provider}·${role}] ${l}`),
+        });
+        if (result.code === 0 && !result.error && !result.aborted && !ctrl.signal.aborted &&
+            (provider === 'codex' || session === geminiSession)) {
+          syncLogin(provider, true);
+        }
+        return result;
+      } finally {
+        quotas.refresh('completed');
+      }
+    },
   };
 
   try {
@@ -295,6 +405,7 @@ function createWindow() {
     },
   });
   win.removeMenu();
+  win.on('focus', () => quotas.refresh('focus'));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -306,10 +417,8 @@ function createWindow() {
 function registerIpc() {
   ipcMain.handle('state', () => publicState());
   ipcMain.handle('detect', () => refreshProviders());
-  ipcMain.handle('usage:get', () => {
-    refreshCodexLimits();
-    return usageSummary();
-  });
+  ipcMain.handle('usage:get', (_event, reason) => refreshUsage(reason === 'reset' ? 'reset' : 'open'));
+  ipcMain.handle('usage:refresh', (_event, reason) => refreshUsage(reason === 'manual' ? 'manual' : 'reset'));
   ipcMain.handle('usage:reset', () => {
     store.data.usage = [];
     store.save();
@@ -374,7 +483,11 @@ function registerIpc() {
   // 설치·로그인은 창 없이 뒤에서 진행하고, 상태는 'auth' 이벤트로 화면에 알립니다.
   const onAuth = (st) => {
     send('auth', st);
-    if (st.status === 'success') refreshProviders();
+    if (st.id === 'claude' && st.kind === 'login' && st.status !== 'running') {
+      resetClaudeAccount();
+      if (st.status !== 'success') claudeLimits.check();
+    }
+    if (st.status === 'success') refreshProviders('login');
   };
   ipcMain.handle('provider:install', async (_e, id) => {
     const info = providers.PROVIDERS[id];
@@ -391,6 +504,8 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('provider:login', (_e, id) => {
+    if (id === 'claude') resetClaudeAccount();
+    if (id === 'gemini') resetGeminiAccount();
     auth.start(id, 'login', store.data.settings, onAuth);
     return { ok: true };
   });
@@ -402,6 +517,10 @@ function registerIpc() {
   });
   ipcMain.handle('provider:cancel', (_e, id) => {
     auth.cancel(id);
+    if (id === 'claude') {
+      resetClaudeAccount();
+      claudeLimits.check();
+    }
     send('auth', { id, status: 'cancelled' });
     return true;
   });
@@ -411,7 +530,14 @@ function registerIpc() {
   });
 
   ipcMain.handle('settings:save', (_e, s) => {
+    const oldClaude = store.data.settings.providers?.claude?.command;
+    const oldGemini = store.data.settings.providers?.gemini?.command;
     store.data.settings = { ...store.data.settings, ...s };
+    if (oldGemini !== store.data.settings.providers?.gemini?.command) resetGeminiAccount();
+    if (oldClaude !== store.data.settings.providers?.claude?.command) {
+      resetClaudeAccount();
+      claudeLimits.check();
+    }
     store.save();
     nativeTheme.themeSource = store.data.settings.theme === 'dark' ? 'dark' : 'light';
     return store.data.settings;
@@ -454,12 +580,14 @@ if (!gotLock) {
       store.save();
     }
     nativeTheme.themeSource = store.data.settings.theme === 'dark' ? 'dark' : 'light';
+    startQuotaRefresh();
     registerIpc();
     createWindow();
     refreshProviders();
     setupUpdater((st) => send('update', st));
   });
   app.on('before-quit', () => {
+    quotas?.stop();
     for (const c of jobs.values()) c.abort();
     auth.cancelAll();
     if (store) store.flush();

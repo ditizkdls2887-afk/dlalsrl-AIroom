@@ -42,15 +42,25 @@ function run(id, onState) {
   assert.strictEqual(x.last.status, 'success');
   assert.ok(x.seen.some((s) => s.url.startsWith('https://auth.openai.com/')));
 
-  // 제미나이(Antigravity): 창을 띄우고 /usage 가 되면 로그인된 것으로 끝냄
+  // 로그인 창 종료를 로그인 성공으로 단정하거나 /usage를 자동 실행하지 않습니다.
+  process.env.FAKE_USAGE_LOG = path.join(home, 'usage.log');
   const g = await run('gemini');
-  assert.strictEqual(g.last.status, 'success', JSON.stringify(g.last));
+  assert.strictEqual(g.last.status, 'closed', JSON.stringify(g.last));
 
   // 로그인 확인
   for (const id of ['claude', 'codex', 'gemini']) {
     const d = await providers.detect(id, settings);
-    assert.strictEqual(d.loggedIn, true, id);
+    assert.strictEqual(d.loggedIn, id === 'gemini' ? null : true, id);
   }
+  assert.ok(!fs.existsSync(process.env.FAKE_USAGE_LOG));
+
+  // 클로드 공식 CLI 한도 조회
+  const account = await providers.claudeAccount(settings);
+  assert.match(account.key, /^[a-f0-9]{64}$/);
+  const quota = await providers.claudeQuota(settings);
+  assert.deepStrictEqual(quota.limits.map(x => x.usedPercent), [32, 43, 64]);
+  assert.ok((await providers.agyQuota(settings)).ok);
+  assert.strictEqual(fs.readFileSync(process.env.FAKE_USAGE_LOG, 'utf8'), 'claude\nagy\n');
 
   // 취소
   auth.start('claude', 'login', settings, () => {});

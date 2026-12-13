@@ -275,12 +275,22 @@ table.roles td.rname span { display: inline-flex; align-items: center; gap: 8px;
 .ai-row:hover { background: var(--hover); }
 .ai-row .pct { font-weight: 700; margin-left: 2px; }
 .msg-usage { color: var(--sub); font-size: 12px; margin: 6px 0 0 4px; }
-.ucards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.ucards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 14px; }
+.usage-table { overflow-x: auto; }
+.usage-modal .usage-refresh { margin: 0 8px 0 auto; }
+.myai .usage-refresh { padding: 0 8px; }
+.usage-refresh[aria-busy="true"] .ic { animation: usage-spin 1s linear infinite; }
+@keyframes usage-spin { to { transform: rotate(360deg); } }
+@media (max-width: 500px) {
+  .usage-modal { padding: 18px 14px; max-width: calc(100vw - 20px); }
+  .usage-modal .modal-head h2 { font-size: 21px; }
+}
 .ucard { border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .uhead { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
 .usec { font-size: 13px; color: var(--sub); margin-top: 6px; font-weight: 600; }
-.lim { display: grid; grid-template-columns: 70px 1fr 44px; align-items: center; gap: 8px; font-size: 14px; }
-.lim small { grid-column: 2 / 4; color: var(--sub); font-size: 12px; margin-top: -4px; }
+.lim { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; }
+.lim b { white-space: nowrap; min-width: 42px; text-align: right; }
+.lim small { grid-column: 2 / 4; color: var(--sub); font-size: 12px; margin-top: -4px; overflow-wrap: anywhere; }
 .bar { height: 8px; background: var(--hover); border-radius: 8px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--text); border-radius: 8px; }
 .muted { color: var(--sub); font-size: 13px; }

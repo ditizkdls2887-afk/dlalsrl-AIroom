@@ -4,12 +4,27 @@ const fs = require('fs');
 const path = require('path');
 const name = process.argv[2];
 const args = process.argv.slice(3);
+if (process.env.FAKE_USAGE_LOG && args.includes('/usage')) fs.appendFileSync(process.env.FAKE_USAGE_LOG, name + '\n');
+if (name === 'agy' && !args.length) return;
 if (args.includes('--version')) { console.log(`${name} 9.9.9 (fake)`); process.exit(0); }
 const os = require('os');
 // 로그인 흉내
-if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'test@example.invalid', orgId: 'test' }));
+  return;
+}
+if (name === 'claude' && args[0] === '-p' && args[1] === '/usage') {
+  console.log(JSON.stringify({ type: 'assistant', usage_report: { rate_limits: { limits: [
+    { kind: 'session', percent: 32 }, { kind: 'weekly_all', percent: 43 },
+    { kind: 'weekly_scoped', scope: { model: { display_name: 'Opus' } }, percent: 64 },
+  ] } } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success' }));
+  return;
+}
 if (name === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log('Logged in using ChatGPT'); process.exit(0); }
 if (name === 'claude' && args[0] === 'auth' && args[1] === 'login') {
+  // 취소 시험 중 Windows에서 부모 프로세스가 먼저 끝나도 입력을 무한정 기다리지 않습니다.
+  setTimeout(() => process.exit(1), 5000).unref();
   process.stdout.write('Opening browser to sign in…\nIf the browser didn\'t open, visit:\nhttps://claude.ai/oauth/authorize?code=true&x=1\nPaste code here if prompted > ');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => { if (d.trim() === 'good-code') { console.log('\nLogin successful.'); process.exit(0); } else { console.log('\nInvalid code'); process.exit(1); } });
@@ -48,6 +63,9 @@ process.stdin.on('end', () => {
   if (name === 'claude') {
     console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'index.html' } }] } }));
     console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.32, resetsAt: Math.floor(Date.now() / 1000) + 3 * 3600 } }));
+    for (const [rateLimitType, utilization] of [['seven_day', 0.43], ['seven_day_opus', 0.64], ['seven_day_sonnet', 0.19]]) {
+      console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { rateLimitType, utilization, resetsAt: Math.floor(Date.now() / 1000) + 86400 } }));
+    }
     console.log(JSON.stringify({ type: 'result', subtype: 'success', result: answer, total_cost_usd: 0.0421, usage: { input_tokens: 1200, cache_creation_input_tokens: 300, cache_read_input_tokens: 5000, output_tokens: 800 } }));
   } else if (name === 'codex') {
     const i = args.indexOf('--output-last-message');

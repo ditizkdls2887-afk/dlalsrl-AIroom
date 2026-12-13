@@ -4,6 +4,7 @@ const { spawn, exec } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createHash } = require('node:crypto');
 
 const IS_WIN = process.platform === 'win32';
 const { parseUsage, readCodexRolloutLimits, parseAgyQuota } = require('./usage');
@@ -92,6 +93,7 @@ function killTree(child) {
  */
 function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ code: -1, stdout: '', stderr: '', aborted: true });
     let child;
     const useShell = IS_WIN && !isDirectExe(cmd);
     const finalArgs = useShell ? args.map(quoteArg) : args;
@@ -123,10 +125,7 @@ function runProcess({ cmd, args, cwd, stdin, env, onLine, signal, timeoutMs }) {
       killTree(child);
       finish({ code: -1, stdout, stderr, aborted: true });
     };
-    if (signal) {
-      if (signal.aborted) return onAbort();
-      signal.addEventListener('abort', onAbort);
-    }
+    if (signal) signal.addEventListener('abort', onAbort);
     const timer = timeoutMs
       ? setTimeout(() => {
           killTree(child);
@@ -517,6 +516,7 @@ function writeAgyLog(parts) {
 /** AI 한 번 부르기 */
 async function runAgent(id, opts, settings, hooks = {}) {
   const startedAt = Date.now();
+  let streamedLimits = false;
   opts = { ...opts, ...resolveTier(id, opts.model, opts.effort) };
   const tmpFile = path.join(os.tmpdir(), `airoom-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const once = async (o) => {
@@ -529,6 +529,13 @@ async function runAgent(id, opts, settings, hooks = {}) {
       cwd: o.cwd,
       stdin: inv.stdin,
       onLine: (l, kind) => {
+        if (hooks.onLimits && kind === 'out' && id === 'claude' && l.includes('rate_limit_event')) {
+          const { limits } = parseUsage(id, l);
+          if (limits.length) {
+            hooks.onLimits(limits);
+            streamedLimits = true;
+          }
+        }
         const d = kind === 'err' ? l.trim() : describeLine(id, l);
         if (d && hooks.onLine) hooks.onLine(d);
       },
@@ -576,9 +583,13 @@ async function runAgent(id, opts, settings, hooks = {}) {
   let usage = null;
   try {
     usage = parseUsage(id, res.stdout);
+    if (streamedLimits) usage.streamedLimits = true;
     if (id === 'codex' && !usage.limits.length) {
-      const r = readCodexRolloutLimits(startedAt - 5000);
-      if (r) usage.limits = r.limits;
+      const r = await readCodexRolloutLimits(startedAt - 5000);
+      if (r) {
+        usage.limits = r.limits;
+        usage.limitsAt = r.at;
+      }
     }
     usage.durationMs = Date.now() - startedAt;
   } catch { /* 사용량은 못 읽어도 됩니다 */ }
@@ -586,13 +597,13 @@ async function runAgent(id, opts, settings, hooks = {}) {
 }
 
 /** 설치·로그인 여부 확인: --version 이 되면 설치된 것으로 봅니다. */
-async function detect(id, settings) {
+async function detect(id, settings, checkClaude) {
   const cmd = providerCmd(id, settings);
   const res = await runProcess({ cmd, args: ['--version'], stdin: '', timeoutMs: 20000 });
   const out = (res.stdout || '').trim().split(/\r?\n/)[0];
   const installed = res.code === 0;
   let loggedIn = null;
-  if (installed) loggedIn = await checkLogin(id, cmd);
+  if (installed) loggedIn = await checkLogin(id, cmd, checkClaude);
   const info = { id, installed, version: installed ? out.slice(0, 60) : '', loggedIn, path: cmd };
   if (id === 'gemini') {
     info.resolved = cmd !== 'agy';
@@ -603,16 +614,11 @@ async function detect(id, settings) {
 }
 
 // 로그인했는지 확인합니다: true / false / null(알 수 없음)
-async function checkLogin(id, cmd) {
+async function checkLogin(id, cmd, checkClaude) {
   const home = os.homedir();
   if (id === 'claude') {
-    const r = await runProcess({ cmd, args: ['auth', 'status'], stdin: '', timeoutMs: 20000 });
-    try {
-      const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'), r.stdout.lastIndexOf('}') + 1));
-      return !!j.loggedIn;
-    } catch {
-      return fs.existsSync(path.join(home, '.claude', '.credentials.json')) ? true : null;
-    }
+    if (checkClaude) return checkClaude();
+    return (await claudeAccount(cmd))?.loggedIn ?? null;
   }
   if (id === 'codex') {
     const r = await runProcess({ cmd, args: ['login', 'status'], stdin: '', timeoutMs: 20000 });
@@ -620,28 +626,56 @@ async function checkLogin(id, cmd) {
     if (/not logged in/i.test(r.stdout + r.stderr)) return false;
     return fs.existsSync(path.join(home, '.codex', 'auth.json')) ? true : null;
   }
-  if (id === 'gemini') {
-    // Antigravity 는 /usage 명령(토큰을 쓰지 않음)이 되면 로그인된 것으로 봅니다.
-    const q = await agyQuota(cmd);
-    if (q.ok) return true;
-    if (/login|log in|sign in|auth|credential|로그인/i.test(q.error || '')) return false;
-    return null;
-  }
+  // agy에는 설치 확인 중 /usage를 보내지 않습니다.
   return null;
 }
 
+// 로컬 설정에서 계정 변경만 감지합니다. 이 값으로 로그인이나 한도를 확정하지 않습니다.
+async function claudeProfile() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || os.homedir();
+  try {
+    const config = await fs.promises.readFile(path.join(dir, '.claude.json'), 'utf8');
+    const a = JSON.parse(config.replace(/^\uFEFF/, '')).oauthAccount;
+    if (!a?.accountUuid && !a?.emailAddress) return null;
+    return createHash('sha256').update(JSON.stringify([a.accountUuid, a.emailAddress, a.organizationUuid])).digest('hex');
+  } catch { return null; }
+}
+
+// 로그인과 사용량 요청은 공식 CLI에 맡깁니다. 이메일·조직명과 원본 출력은 저장하지 않습니다.
+async function claudeAccount(settings = {}, run = runProcess) {
+  const cmd = typeof settings === 'string' ? settings : providerCmd('claude', settings);
+  try {
+    const r = await run({ cmd, args: ['auth', 'status', '--json'], stdin: '', timeoutMs: 5000 });
+    const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'), r.stdout.lastIndexOf('}') + 1));
+    if (j.loggedIn === false) return { loggedIn: false, key: null };
+    if (r.code !== 0 || j.loggedIn !== true) return null;
+    const id = [j.accountId, j.accountUuid, j.email].find(x => typeof x === 'string' && x.trim());
+    const identity = [j.authMethod, id?.trim().toLowerCase(), j.orgId || j.orgName];
+    const key = id ? createHash('sha256').update(JSON.stringify(identity)).digest('hex') : null;
+    return { loggedIn: true, key };
+  } catch { return null; }
+}
+
+async function claudeQuota(settings = {}, run = runProcess) {
+  try {
+    const cmd = providerCmd('claude', settings);
+    const r = await run({ cmd, args: ['-p', '/usage', '--output-format', 'stream-json', '--verbose',
+      '--safe-mode', '--no-session-persistence', '--tools', ''], stdin: '', timeoutMs: 15000 });
+    if (r.code !== 0) return null;
+    const { limits } = parseUsage('claude', r.stdout);
+    return limits.length ? { ok: true, limits } : null;
+  } catch { return null; }
+}
+
 // Antigravity 의 남은 한도: agy -p /usage --output-format json
-let lastAgyQuota = null;
 async function agyQuota(cmdOrSettings) {
   const cmd = typeof cmdOrSettings === 'string' ? cmdOrSettings : providerCmd('gemini', cmdOrSettings || {});
   const res = await runProcess({ cmd, args: ['-p', '/usage', '--output-format', 'json'], stdin: '', timeoutMs: 30000 });
   const q = parseAgyQuota(res.stdout);
   if (!q.ok && !q.error) q.error = (res.stderr || res.stdout || '').trim().slice(-300) || `종료 코드 ${res.code}`;
   q.at = Date.now();
-  if (q.ok) lastAgyQuota = q;
   return q;
 }
-const getLastAgyQuota = () => lastAgyQuota;
 
 async function hasNpm() {
   const res = await runProcess({ cmd: 'npm', args: ['--version'], stdin: '', timeoutMs: 20000 });
@@ -649,4 +683,5 @@ async function hasNpm() {
 }
 
 module.exports = {
-  resolveTier,  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, getLastAgyQuota, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };
+  claudeProfile,
+  resolveTier,  agyDenied, agyDeltaText, writeAgySessionSettings, isOldGeminiCmd, OLD_GEMINI_RE, oldGeminiMessage, agyQuota, claudeQuota, claudeAccount, resolveAgy, providerCmd, isDirectExe, PROVIDERS, PROVIDER_IDS, runAgent, detect, hasNpm, splitArgs, quoteArg, killTree };

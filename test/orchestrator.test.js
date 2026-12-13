@@ -66,6 +66,8 @@ async function runRoom(mode) {
   assert.deepStrictEqual([cu.input, cu.cached, cu.output, cu.costUsd], [1500, 5000, 800, 0.0421]);
   assert.strictEqual(cu.limits[0].label, '5시간');
   assert.strictEqual(Math.round(cu.limits[0].usedPercent), 32);
+  assert.deepStrictEqual(cu.limits.slice(1).map(x => [x.label, x.model, x.usedPercent]),
+    [['주간', '', 43], ['주간', 'Opus', 64], ['주간', 'Sonnet', 19]]);
   const xu = us.find((u) => u.provider === 'codex').usage;
   assert.deepStrictEqual([xu.input, xu.cached, xu.output], [5000, 4000, 700]);
   assert.deepStrictEqual(xu.limits.map((l) => [l.label, l.usedPercent]), [['5시간', 18], ['주간', 41]]);
@@ -191,7 +193,10 @@ async function runRoom(mode) {
     const site = recommendRoles(['claude', 'codex', 'gemini'], 'site');
     assert.deepStrictEqual([site.lead.model, site.design.model, site.build.model, site.review.model], ['tier:light', 'tier:strong', 'tier:normal', 'tier:strong']);
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'airoom-tier-'));
-    await providers.runAgent('claude', { prompt: '## 너의 역할: 만들기\nx', model: 'tier:light', access: 'edit', cwd: d }, { timeoutMinutes: 1, providers: {} });
+    const live = [];
+    await providers.runAgent('claude', { prompt: '## 너의 역할: 만들기\nx', model: 'tier:light', access: 'edit', cwd: d },
+      { timeoutMinutes: 1, providers: {} }, { onLimits: items => live.push(...items) });
+    assert.deepStrictEqual(live.map(x => x.usedPercent), [32, 43, 64, 19]);
     await providers.runAgent('codex', { prompt: '## 너의 역할: 검토\nx', model: 'tier:strong', effort: 'low', access: 'read', cwd: d }, { timeoutMinutes: 1, providers: {} });
     const c = fs.readFileSync(path.join(d, 'calls.log'), 'utf8');
     assert.ok(c.includes('--model haiku'), c);
